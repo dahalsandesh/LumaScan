@@ -47,6 +47,7 @@ fun ReticleOverlay(
 ) {
   val targetRoi = when (formatMode) {
     BarcodeFormatMode.ONE_D_FAST -> NormalizedRect.ONE_D_FAST_ROI
+    BarcodeFormatMode.AUTO_1D_PRIORITY,
     BarcodeFormatMode.ONE_D_AND_2D -> NormalizedRect.ONE_D_2D_ROI
   }
 

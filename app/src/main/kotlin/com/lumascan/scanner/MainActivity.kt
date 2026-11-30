@@ -45,6 +45,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lumascan.scanner.model.BarcodeFormatMode
+import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.ui.ScannerViewModel
 import com.lumascan.scanner.ui.components.BottomControlDeck
@@ -69,7 +70,6 @@ class MainActivity : ComponentActivity() {
     val splashScreen = installSplashScreen()
     super.onCreate(savedInstanceState)
 
-    // Dismiss native splash immediately once preferences & initial state load (zero fake delay)
     splashScreen.setKeepOnScreenCondition { !viewModel.isInitialReady.value }
 
     enableEdgeToEdge(
@@ -185,9 +185,11 @@ private fun LumaScanRoot(
   val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
   val capabilities by viewModel.cameraCapabilities.collectAsStateWithLifecycle()
   val desiredZoomRatio by viewModel.desiredZoomRatio.collectAsStateWithLifecycle()
+  val manualZoomNonce by viewModel.manualZoomNonce.collectAsStateWithLifecycle()
   val latestScan by viewModel.latestScan.collectAsStateWithLifecycle()
   val lookupState by viewModel.productLookupState.collectAsStateWithLifecycle()
   val pulseMs by viewModel.scanPulseTimestampMs.collectAsStateWithLifecycle()
+  val flashPulseNonce by viewModel.scannerFlashPulseNonce.collectAsStateWithLifecycle()
   val isHoldLocked by viewModel.isHoldLocked.collectAsStateWithLifecycle()
   val isIdlePaused by viewModel.isIdlePaused.collectAsStateWithLifecycle()
   val isPairingQrMode by viewModel.isPairingQrMode.collectAsStateWithLifecycle()
@@ -220,18 +222,27 @@ private fun LumaScanRoot(
     CameraScannerViewport(
       modifier = Modifier.fillMaxSize(),
       desiredZoomRatio = desiredZoomRatio,
+      defaultLaunchZoom = preferences.defaultZoomRatio,
+      autoZoomEnabled = preferences.autoZoomEnabled,
+      manualZoomNonce = manualZoomNonce,
       flashMode = preferences.flashMode,
-      highContrastMode = preferences.highContrastMode,
+      contrastMode = preferences.contrastMode,
       monochromePreviewInHighContrast = preferences.monochromePreviewInHighContrast,
+      evMode = preferences.evMode,
+      manualEvSteps = preferences.manualEvSteps,
+      capabilities = capabilities,
       barcodeFormatMode = activeFormatMode,
       isAnalysisPaused = isAnalysisPaused,
       focusTriggerNonce = focusTriggerNonce,
+      flashPulseNonce = flashPulseNonce,
       desiredEvIndex = activeEvSteps,
-      onZoomRatioChanged = viewModel::updateZoomRatio,
+      onManualZoomChanged = viewModel::onManualZoomSelected,
+      onAutoZoomRequested = viewModel::onAutoZoomRequested,
       onCapabilitiesResolved = viewModel::updateCameraCapabilities,
       onBarcodeDetected = viewModel::onBarcodeDetected,
       onTelemetryUpdated = viewModel::updateTelemetry,
       onTorchActiveChanged = viewModel::updateTorchActive,
+      onAdaptiveEvChanged = viewModel::updateAdaptiveEvSteps,
       onTapFocus = { offset -> viewModel.triggerFocusRing(offset.x, offset.y) },
     )
 
@@ -286,12 +297,12 @@ private fun LumaScanRoot(
         currentZoomRatio = desiredZoomRatio,
         isTorchActive = isTorchActive,
         activeEvSteps = activeEvSteps,
-        onZoomSelected = viewModel::updateZoomRatio,
+        onZoomSelected = viewModel::onManualZoomSelected,
         onCycleFlash = viewModel::cycleFlashMode,
-        onToggleHighContrast = viewModel::toggleHighContrastMode,
+        onCycleContrastMode = viewModel::cycleContrastMode,
         onEvStepsChanged = viewModel::setActiveEvSteps,
-        onToggleAntiGlareAutoEv = viewModel::toggleAntiGlareAutoEv,
-        onToggleFormatMode = viewModel::toggleBarcodeFormatMode,
+        onSetEvAutoMode = { viewModel.setEvMode(EvMode.AUTO) },
+        onCycleFormatMode = viewModel::cycleBarcodeFormatMode,
         onToggleCaptureMode = viewModel::toggleScanCaptureMode,
         onToggleBeep = viewModel::toggleBeep,
         onToggleVibrate = viewModel::toggleVibrate,
@@ -341,24 +352,32 @@ private fun LumaScanRoot(
       capabilities = capabilities,
       webhookState = webhookState,
       onDismiss = { showSettingsSheet = false },
-      onDefaultZoomSelected = { zoom ->
-        viewModel.setDefaultLaunchZoom(zoom)
-        viewModel.updateZoomRatio(zoom)
-      },
-      onCooldownChanged = viewModel::setDuplicateCooldownMs,
-      onToggleMonoPreview = viewModel::toggleMonochromePreviewInHighContrast,
-      onToggleAntiGlareAutoEv = viewModel::toggleAntiGlareAutoEv,
+      onBeepChanged = viewModel::toggleBeep,
+      onVibrateChanged = viewModel::toggleVibrate,
+      onScanCaptureModeChanged = viewModel::setScanCaptureMode,
+      onVolumeTriggerChanged = viewModel::setVolumeButtonTrigger,
+      onOfflineLookupOnlyChanged = viewModel::setOfflineLookupOnly,
       onIdleTimeoutSelected = viewModel::setIdleTimeoutSeconds,
       onAlwaysOnModeChanged = viewModel::setAlwaysOnMode,
-      onOfflineLookupOnlyChanged = viewModel::setOfflineLookupOnly,
-      onVolumeTriggerChanged = viewModel::setVolumeButtonTrigger,
-      onTelemetryOverlayChanged = viewModel::setShowTelemetryOverlay,
       onWebhookConfigChanged = viewModel::updateWebhookConfig,
       onTestWebhook = viewModel::testWebhook,
       onScanPairingQr = {
         showSettingsSheet = false
         viewModel.startPairingQrScan()
       },
+      onDeveloperModeChanged = viewModel::setDeveloperModeEnabled,
+      onAutoZoomEnabledChanged = viewModel::setAutoZoomEnabled,
+      onDefaultZoomSelected = { zoom ->
+        viewModel.setDefaultLaunchZoom(zoom)
+        viewModel.onManualZoomSelected(zoom)
+      },
+      onContrastModeSelected = viewModel::setContrastMode,
+      onToggleMonoPreview = viewModel::toggleMonochromePreviewInHighContrast,
+      onEvModeSelected = viewModel::setEvMode,
+      onBarcodeFormatModeSelected = viewModel::setBarcodeFormatMode,
+      onCooldownChanged = viewModel::setDuplicateCooldownMs,
+      onScannerFlashSensationChanged = viewModel::setScannerFlashSensationEnabled,
+      onTelemetryOverlayChanged = viewModel::setShowTelemetryOverlay,
     )
   }
 

@@ -1,5 +1,6 @@
 package com.lumascan.scanner.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -49,7 +50,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumascan.scanner.BuildConfig
 import com.lumascan.scanner.R
+import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
+import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.EvMode
+import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScannerPreferences
 import com.lumascan.scanner.model.WebhookDeliveryState
 import com.lumascan.scanner.model.WebhookStatus
@@ -76,18 +81,26 @@ fun SettingsBottomSheet(
   capabilities: CameraCapabilities,
   webhookState: WebhookDeliveryState,
   onDismiss: () -> Unit,
-  onDefaultZoomSelected: (Float) -> Unit,
-  onCooldownChanged: (Long) -> Unit,
-  onToggleMonoPreview: (Boolean) -> Unit,
-  onToggleAntiGlareAutoEv: () -> Unit,
+  onBeepChanged: () -> Unit,
+  onVibrateChanged: () -> Unit,
+  onScanCaptureModeChanged: (ScanCaptureMode) -> Unit,
+  onVolumeTriggerChanged: (Boolean) -> Unit,
+  onOfflineLookupOnlyChanged: (Boolean) -> Unit,
   onIdleTimeoutSelected: (Int) -> Unit,
   onAlwaysOnModeChanged: (Boolean) -> Unit,
-  onOfflineLookupOnlyChanged: (Boolean) -> Unit,
-  onVolumeTriggerChanged: (Boolean) -> Unit,
-  onTelemetryOverlayChanged: (Boolean) -> Unit,
   onWebhookConfigChanged: (Boolean, String) -> Unit,
   onTestWebhook: (String) -> Unit,
   onScanPairingQr: () -> Unit,
+  onDeveloperModeChanged: (Boolean) -> Unit,
+  onAutoZoomEnabledChanged: (Boolean) -> Unit,
+  onDefaultZoomSelected: (Float) -> Unit,
+  onContrastModeSelected: (ContrastMode) -> Unit,
+  onToggleMonoPreview: (Boolean) -> Unit,
+  onEvModeSelected: (EvMode) -> Unit,
+  onBarcodeFormatModeSelected: (BarcodeFormatMode) -> Unit,
+  onCooldownChanged: (Long) -> Unit,
+  onScannerFlashSensationChanged: (Boolean) -> Unit,
+  onTelemetryOverlayChanged: (Boolean) -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var urlDraft by remember(preferences.webhookUrl) { mutableStateOf(preferences.webhookUrl) }
@@ -122,16 +135,17 @@ fun SettingsBottomSheet(
             color = TextPrimary,
           )
           Text(
-            text = "v${BuildConfig.VERSION_NAME} · Offline ML Kit + Y-Plane + GS1/Room",
+            text = "v${BuildConfig.VERSION_NAME} · Auto-Adaptive Optical Engine",
             style = MonoCodeStyle.copy(fontSize = 11.sp),
             color = EmeraldLaser,
           )
         }
       }
 
-      SectionCard(title = "Optics & Decoding Pipeline") {
+      // Clean Standard User Settings
+      SectionCard(title = "General Scanning") {
         Text(
-          text = "Default Launch Zoom (Minimum Focus Distance Aid)",
+          text = "Capture Behavior",
           style = MaterialTheme.typography.bodyMedium,
           color = TextPrimary,
         )
@@ -139,17 +153,11 @@ fun SettingsBottomSheet(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          listOf(1.0f, 1.2f, 1.5f, 2.0f).forEach { z ->
-            val selected = abs(preferences.defaultZoomRatio - z) < 0.05f
+          ScanCaptureMode.entries.forEach { mode ->
             FilterChip(
-              selected = selected,
-              onClick = { onDefaultZoomSelected(z) },
-              label = {
-                Text(
-                  text = String.format(Locale.US, "%.1fx", z),
-                  style = MonoCodeStyle.copy(fontSize = 12.sp),
-                )
-              },
+              selected = preferences.scanCaptureMode == mode,
+              onClick = { onScanCaptureModeChanged(mode) },
+              label = { Text(mode.label) },
               colors = FilterChipDefaults.filterChipColors(
                 selectedContainerColor = EmeraldDim,
                 selectedLabelColor = EmeraldLaser,
@@ -162,69 +170,52 @@ fun SettingsBottomSheet(
 
         HorizontalDivider(color = SlateBorder)
 
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "Duplicate Scan Cooldown",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextPrimary,
-          )
-          Text(
-            text = "${preferences.duplicateCooldownMs} ms",
-            style = MonoCodeStyle.copy(fontSize = 12.sp),
-            color = CyanInfo,
-          )
-        }
-        Slider(
-          value = preferences.duplicateCooldownMs.toFloat(),
-          onValueChange = { onCooldownChanged(((it / 100f).toInt() * 100L).coerceIn(400L, 3000L)) },
-          valueRange = 400f..3000f,
-          steps = 25,
-          colors = SliderDefaults.colors(
-            thumbColor = EmeraldLaser,
-            activeTrackColor = EmeraldLaser,
-            inactiveTrackColor = SlateBorder,
-          ),
+        SwitchSettingRow(
+          title = "Beep Sound on Scan",
+          subtitle = "Instant hardware-style audio confirmation",
+          checked = preferences.beepEnabled,
+          onCheckedChange = { onBeepChanged() },
         )
 
         HorizontalDivider(color = SlateBorder)
 
         SwitchSettingRow(
-          title = "Monochrome Preview in Hi-Con Mode",
-          subtitle = "Apply live high-contrast grayscale filter to camera preview",
-          checked = preferences.monochromePreviewInHighContrast,
-          onCheckedChange = onToggleMonoPreview,
+          title = "Haptic Vibration on Scan",
+          subtitle = "Short tactile pulse on barcode detection",
+          checked = preferences.vibrateEnabled,
+          onCheckedChange = { onVibrateChanged() },
         )
 
         HorizontalDivider(color = SlateBorder)
 
         SwitchSettingRow(
-          title = "Anti-Glare Negative EV with Torch",
-          subtitle = if (capabilities.evSupported) {
-            "Automatically drops EV (${preferences.torchEvSteps} steps) when LED flash lights up"
-          } else {
-            "Exposure compensation not supported by this camera sensor"
-          },
-          checked = preferences.antiGlareAutoEv,
-          enabled = capabilities.evSupported,
-          onCheckedChange = { onToggleAntiGlareAutoEv() },
+          title = "Volume-Button Trigger",
+          subtitle = "Use Volume Up/Down to scan or resume in Hold mode",
+          checked = preferences.volumeButtonTrigger,
+          onCheckedChange = onVolumeTriggerChanged,
+        )
+
+        HorizontalDivider(color = SlateBorder)
+
+        SwitchSettingRow(
+          title = "Offline-Only Product Lookup",
+          subtitle = "Use local GS1 country origin + offline product cache only",
+          checked = preferences.offlineLookupOnly,
+          onCheckedChange = onOfflineLookupOnlyChanged,
         )
       }
 
-      SectionCard(title = "Battery, Thermal & Hardware Triggers") {
+      SectionCard(title = "Power & Standby") {
         SwitchSettingRow(
           title = "Always-On Counter Mode",
-          subtitle = "Disable auto-standby pause for plugged-in POS counters",
+          subtitle = "Keep scanner awake continuously (for plugged-in counters)",
           checked = preferences.alwaysOnMode,
           onCheckedChange = onAlwaysOnModeChanged,
         )
 
         if (!preferences.alwaysOnMode) {
           Text(
-            text = "Auto-Idle Standby Timeout",
+            text = "Pause Camera After Inactivity",
             style = MaterialTheme.typography.labelSmall,
             color = TextSecondary,
           )
@@ -247,48 +238,14 @@ fun SettingsBottomSheet(
             }
           }
         }
-
-        HorizontalDivider(color = SlateBorder)
-
-        SwitchSettingRow(
-          title = "Volume-Button Scan Trigger",
-          subtitle = "Press Volume Up/Down to trigger or resume in Hold mode",
-          checked = preferences.volumeButtonTrigger,
-          onCheckedChange = onVolumeTriggerChanged,
-        )
-
-        HorizontalDivider(color = SlateBorder)
-
-        SwitchSettingRow(
-          title = "Developer Telemetry Overlay",
-          subtitle = "Show analyzed FPS (<=10), Y-luma, decode ms & API cache latency",
-          checked = preferences.showTelemetryOverlay,
-          onCheckedChange = onTelemetryOverlayChanged,
-        )
       }
 
-      SectionCard(title = "Offline GS1 Origin & Product Lookup") {
+      SectionCard(title = "POS & Desktop Integration") {
         SwitchSettingRow(
-          title = "Offline-Only Product Lookup",
-          subtitle = "Use 0ms GS1 country prefix + local Room cache only (no internet API calls)",
-          checked = preferences.offlineLookupOnly,
-          onCheckedChange = onOfflineLookupOnlyChanged,
-        )
-        Text(
-          text = "When online: OpenLibrary (ISBN 978/979) -> OpenFoodFacts -> OpenProductsFacts -> OpenBeautyFacts -> UPCitemdb (3.5s timeout, auto-cached locally).",
-          style = MaterialTheme.typography.labelSmall,
-          color = TextMuted,
-        )
-      }
-
-      SectionCard(title = "Desktop Billing Push & 1-Tap Pairing") {
-        SwitchSettingRow(
-          title = "Forward Scans in Real Time",
-          subtitle = "Disabled by default. Supports local HTTP POST or WebSocket.",
+          title = "Send Scans to Desktop POS",
+          subtitle = "Optional local Wi-Fi HTTP or WebSocket bridge",
           checked = preferences.webhookEnabled,
-          onCheckedChange = { enabled ->
-            onWebhookConfigChanged(enabled, urlDraft)
-          },
+          onCheckedChange = { enabled -> onWebhookConfigChanged(enabled, urlDraft) },
         )
 
         OutlinedTextField(
@@ -370,6 +327,196 @@ fun SettingsBottomSheet(
           style = MonoCodeStyle.copy(fontSize = 11.sp),
           color = statusColor,
         )
+      }
+
+      // Developer & Advanced Controls Gate (Hidden from standard users by default)
+      SectionCard(title = "Developer & Advanced Settings") {
+        SwitchSettingRow(
+          title = "Enable Developer Mode",
+          subtitle = "Auto-mode already handles contrast, EV, distant zoom, and 1D priority. Turn ON only for manual overrides & diagnostics.",
+          checked = preferences.developerModeEnabled,
+          onCheckedChange = onDeveloperModeChanged,
+        )
+
+        AnimatedVisibility(visible = preferences.developerModeEnabled) {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            HorizontalDivider(color = SlateBorder)
+
+            Text(
+              text = "Decoder Priority",
+              style = MaterialTheme.typography.bodyMedium,
+              color = TextPrimary,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              BarcodeFormatMode.entries.forEach { mode ->
+                FilterChip(
+                  selected = preferences.barcodeFormatMode == mode,
+                  onClick = { onBarcodeFormatModeSelected(mode) },
+                  label = { Text(mode.shortLabel, style = MonoCodeStyle.copy(fontSize = 11.sp)) },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = EmeraldDim,
+                    selectedLabelColor = EmeraldLaser,
+                    containerColor = CharcoalSurface,
+                    labelColor = TextSecondary,
+                  ),
+                )
+              }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Text(
+              text = "Contrast Enhancement Pipeline",
+              style = MaterialTheme.typography.bodyMedium,
+              color = TextPrimary,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              ContrastMode.entries.forEach { mode ->
+                FilterChip(
+                  selected = preferences.contrastMode == mode,
+                  onClick = { onContrastModeSelected(mode) },
+                  label = { Text(mode.shortLabel, style = MonoCodeStyle.copy(fontSize = 11.sp)) },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = EmeraldDim,
+                    selectedLabelColor = EmeraldLaser,
+                    containerColor = CharcoalSurface,
+                    labelColor = TextSecondary,
+                  ),
+                )
+              }
+            }
+
+            if (preferences.contrastMode == ContrastMode.FORCE_HIGH) {
+              SwitchSettingRow(
+                title = "Monochrome Preview Filter",
+                subtitle = "Render live high-contrast grayscale onto viewfinder",
+                checked = preferences.monochromePreviewInHighContrast,
+                onCheckedChange = onToggleMonoPreview,
+              )
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Text(
+              text = "Exposure (EV) Engine",
+              style = MaterialTheme.typography.bodyMedium,
+              color = TextPrimary,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              EvMode.entries.forEach { mode ->
+                FilterChip(
+                  selected = preferences.evMode == mode,
+                  onClick = { onEvModeSelected(mode) },
+                  enabled = capabilities.evSupported,
+                  label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = EmeraldDim,
+                    selectedLabelColor = EmeraldLaser,
+                    containerColor = CharcoalSurface,
+                    labelColor = TextSecondary,
+                  ),
+                )
+              }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            SwitchSettingRow(
+              title = "Smart Auto-Zoom (Distant Labels)",
+              subtitle = "Automatically zooms in when dense small barcode edges fail to decode",
+              checked = preferences.autoZoomEnabled,
+              onCheckedChange = onAutoZoomEnabledChanged,
+            )
+
+            Text(
+              text = "Default Launch Zoom",
+              style = MaterialTheme.typography.labelSmall,
+              color = TextSecondary,
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              listOf(1.0f, 1.2f, 1.5f, 2.0f).forEach { z ->
+                val selected = abs(preferences.defaultZoomRatio - z) < 0.05f
+                FilterChip(
+                  selected = selected,
+                  onClick = { onDefaultZoomSelected(z) },
+                  label = {
+                    Text(
+                      text = String.format(Locale.US, "%.1fx", z),
+                      style = MonoCodeStyle.copy(fontSize = 12.sp),
+                    )
+                  },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = EmeraldDim,
+                    selectedLabelColor = EmeraldLaser,
+                    containerColor = CharcoalSurface,
+                    labelColor = TextSecondary,
+                  ),
+                )
+              }
+            }
+
+            HorizontalDivider(color = SlateBorder)
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Duplicate Scan Cooldown",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextPrimary,
+              )
+              Text(
+                text = "${preferences.duplicateCooldownMs} ms",
+                style = MonoCodeStyle.copy(fontSize = 12.sp),
+                color = CyanInfo,
+              )
+            }
+            Slider(
+              value = preferences.duplicateCooldownMs.toFloat(),
+              onValueChange = { onCooldownChanged(((it / 100f).toInt() * 100L).coerceIn(400L, 3000L)) },
+              valueRange = 400f..3000f,
+              steps = 25,
+              colors = SliderDefaults.colors(
+                thumbColor = EmeraldLaser,
+                activeTrackColor = EmeraldLaser,
+                inactiveTrackColor = SlateBorder,
+              ),
+            )
+
+            HorizontalDivider(color = SlateBorder)
+
+            SwitchSettingRow(
+              title = "Laser-Flash Sensation (Trial)",
+              subtitle = "Fires a brief 55ms LED strobe on decode to mimic hardware scanners (uses extra battery)",
+              checked = preferences.scannerFlashSensationEnabled,
+              enabled = capabilities.hasFlashUnit,
+              onCheckedChange = onScannerFlashSensationChanged,
+            )
+
+            HorizontalDivider(color = SlateBorder)
+
+            SwitchSettingRow(
+              title = "Developer Telemetry Overlay",
+              subtitle = "Show analyzed FPS, Y-luma, dynamic range, edge count, EV, zoom & lookup ms",
+              checked = preferences.showTelemetryOverlay,
+              onCheckedChange = onTelemetryOverlayChanged,
+            )
+          }
+        }
       }
 
       Spacer(modifier = Modifier.height(4.dp))

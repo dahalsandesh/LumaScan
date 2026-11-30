@@ -44,6 +44,8 @@ import com.lumascan.scanner.engine.BarcodeAnalyzer
 import com.lumascan.scanner.engine.DetectedBarcode
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
+import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.TelemetryState
 import java.util.concurrent.Executors
@@ -54,18 +56,27 @@ import kotlin.math.abs
 fun CameraScannerViewport(
   modifier: Modifier = Modifier,
   desiredZoomRatio: Float,
+  defaultLaunchZoom: Float,
+  autoZoomEnabled: Boolean,
+  manualZoomNonce: Long,
   flashMode: FlashMode,
-  highContrastMode: Boolean,
+  contrastMode: ContrastMode,
   monochromePreviewInHighContrast: Boolean,
+  evMode: EvMode,
+  manualEvSteps: Int,
+  capabilities: CameraCapabilities,
   barcodeFormatMode: BarcodeFormatMode,
   isAnalysisPaused: Boolean,
   focusTriggerNonce: Long,
+  flashPulseNonce: Long,
   desiredEvIndex: Int,
-  onZoomRatioChanged: (Float) -> Unit,
+  onManualZoomChanged: (Float) -> Unit,
+  onAutoZoomRequested: (Float) -> Unit,
   onCapabilitiesResolved: (CameraCapabilities) -> Unit,
   onBarcodeDetected: (DetectedBarcode) -> Unit,
   onTelemetryUpdated: (TelemetryState) -> Unit,
   onTorchActiveChanged: (Boolean) -> Unit,
+  onAdaptiveEvChanged: (Int) -> Unit,
   onTapFocus: (Offset) -> Unit,
 ) {
   val context = LocalContext.current
@@ -75,7 +86,9 @@ fun CameraScannerViewport(
   val currentOnBarcodeDetected by rememberUpdatedState(onBarcodeDetected)
   val currentOnTelemetryUpdated by rememberUpdatedState(onTelemetryUpdated)
   val currentOnTorchActiveChanged by rememberUpdatedState(onTorchActiveChanged)
-  val currentOnZoomChanged by rememberUpdatedState(onZoomRatioChanged)
+  val currentOnAdaptiveEvChanged by rememberUpdatedState(onAdaptiveEvChanged)
+  val currentOnManualZoomChanged by rememberUpdatedState(onManualZoomChanged)
+  val currentOnAutoZoomRequested by rememberUpdatedState(onAutoZoomRequested)
   val currentOnCapabilities by rememberUpdatedState(onCapabilitiesResolved)
   val currentOnTapFocus by rememberUpdatedState(onTapFocus)
   val currentDesiredZoom by rememberUpdatedState(desiredZoomRatio)
@@ -87,6 +100,7 @@ fun CameraScannerViewport(
   var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
   var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
   var lastManualFocusMs by remember { mutableLongStateOf(0L) }
+  var lastFlashStrobeMs by remember { mutableLongStateOf(0L) }
   var torchRequested by remember { mutableStateOf(false) }
 
   val monochromeContrastPaint = remember {
@@ -121,6 +135,12 @@ fun CameraScannerViewport(
           currentOnTorchActiveChanged(active)
         }
       },
+      onAdaptiveEvChanged = { steps ->
+        mainExecutor.execute { currentOnAdaptiveEvChanged(steps) }
+      },
+      onAutoZoomRequested = { nextZoom ->
+        mainExecutor.execute { currentOnAutoZoomRequested(nextZoom) }
+      },
     )
   }
 
@@ -128,22 +148,43 @@ fun CameraScannerViewport(
     analyzer.formatMode = barcodeFormatMode
   }
 
-  LaunchedEffect(highContrastMode) {
-    analyzer.highContrastMode = highContrastMode
+  LaunchedEffect(contrastMode) {
+    analyzer.contrastMode = contrastMode
   }
 
   LaunchedEffect(flashMode) {
     analyzer.flashMode = flashMode
   }
 
+  LaunchedEffect(evMode, manualEvSteps, capabilities.evMinIndex, capabilities.evMaxIndex) {
+    analyzer.evMode = evMode
+    analyzer.manualEvSteps = manualEvSteps
+    analyzer.evMinIndex = capabilities.evMinIndex
+    analyzer.evMaxIndex = capabilities.evMaxIndex
+  }
+
+  LaunchedEffect(autoZoomEnabled, defaultLaunchZoom, desiredZoomRatio, capabilities.minZoomRatio, capabilities.maxZoomRatio) {
+    analyzer.autoZoomEnabled = autoZoomEnabled
+    analyzer.defaultLaunchZoom = defaultLaunchZoom
+    analyzer.currentZoomRatio = desiredZoomRatio
+    analyzer.minZoomRatio = capabilities.minZoomRatio
+    analyzer.maxZoomRatio = capabilities.maxZoomRatio
+  }
+
+  LaunchedEffect(manualZoomNonce) {
+    if (manualZoomNonce > 0L) {
+      analyzer.notifyManualZoom()
+    }
+  }
+
   LaunchedEffect(isAnalysisPaused) {
     analyzer.isPaused = isAnalysisPaused
   }
 
-  // Toggle live high-contrast monochrome hardware layer filter without rebinding camera
-  LaunchedEffect(previewViewRef, highContrastMode, monochromePreviewInHighContrast) {
+  // Only show monochrome preview when Developer Force High-Contrast + Mono Preview are enabled
+  LaunchedEffect(previewViewRef, contrastMode, monochromePreviewInHighContrast) {
     val pv = previewViewRef ?: return@LaunchedEffect
-    if (highContrastMode && monochromePreviewInHighContrast) {
+    if (contrastMode == ContrastMode.FORCE_HIGH && monochromePreviewInHighContrast) {
       pv.setLayerType(View.LAYER_TYPE_HARDWARE, monochromeContrastPaint)
     } else {
       pv.setLayerType(View.LAYER_TYPE_NONE, null)
@@ -160,7 +201,23 @@ fun CameraScannerViewport(
     currentOnTorchActiveChanged(shouldEnable)
   }
 
-  // Re-lock center AF immediately when triggered via volume key or standby resume
+  // Developer Trial: crisp 55ms LED confirmation strobe on scan decode (battery rate-limited)
+  LaunchedEffect(boundCamera, flashPulseNonce) {
+    val cam = boundCamera ?: return@LaunchedEffect
+    if (flashPulseNonce <= 0L || !cam.cameraInfo.hasFlashUnit()) return@LaunchedEffect
+    val now = SystemClock.elapsedRealtime()
+    if (torchRequested || isAnalysisPaused || (now - lastFlashStrobeMs) < 600L) return@LaunchedEffect
+    lastFlashStrobeMs = now
+    try {
+      cam.cameraControl.enableTorch(true)
+      kotlinx.coroutines.delay(55L)
+    } finally {
+      if (!torchRequested) {
+        cam.cameraControl.enableTorch(false)
+      }
+    }
+  }
+
   LaunchedEffect(boundCamera, focusTriggerNonce) {
     val cam = boundCamera ?: return@LaunchedEffect
     if (focusTriggerNonce > 0L) {
@@ -212,7 +269,7 @@ fun CameraScannerViewport(
       when (event) {
         Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
           analyzer.isPaused = true
-          analyzer.resetAutoFlash()
+          analyzer.resetControllers()
           torchRequested = false
           currentOnTorchActiveChanged(false)
           boundCamera?.cameraControl?.enableTorch(false)
@@ -262,7 +319,8 @@ fun CameraScannerViewport(
                 val minZ = zoomState?.minZoomRatio ?: 1.0f
                 val maxZ = zoomState?.maxZoomRatio ?: 4.0f
                 val nextZoom = (currentDesiredZoom * zoomChange).coerceIn(minZ, maxZ)
-                currentOnZoomChanged(nextZoom)
+                analyzer.notifyManualZoom()
+                currentOnManualZoomChanged(nextZoom)
               }
               event.changes.forEach { it.consume() }
             } else if (pressedPointers == 1) {
@@ -272,7 +330,6 @@ fun CameraScannerViewport(
                 maxPointerDistance = dist
               }
             } else {
-              // All fingers lifted
               val elapsed = SystemClock.elapsedRealtime() - downTimeMs
               if (!hasPinchZoomed && maxPointerDistance <= viewConfig.touchSlop && elapsed < 360L) {
                 val cam = boundCamera
@@ -358,7 +415,6 @@ fun CameraScannerViewport(
                 val initialZoom = currentDesiredZoom.coerceIn(minZ, maxZ)
 
                 camera.cameraControl.setZoomRatio(initialZoom)
-                currentOnZoomChanged(initialZoom)
 
                 currentOnCapabilities(
                   CameraCapabilities(

@@ -21,6 +21,8 @@ import com.lumascan.scanner.feedback.ScanFeedbackManager
 import com.lumascan.scanner.model.AggregatedScanItem
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
+import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.FocusRingState
 import com.lumascan.scanner.model.ProductInfo
@@ -115,6 +117,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   private val _desiredZoomRatio = MutableStateFlow(1.5f)
   val desiredZoomRatio: StateFlow<Float> = _desiredZoomRatio.asStateFlow()
 
+  private val _manualZoomNonce = MutableStateFlow(0L)
+  val manualZoomNonce: StateFlow<Long> = _manualZoomNonce.asStateFlow()
+
+  private val _adaptiveEvSteps = MutableStateFlow(0)
+  val adaptiveEvSteps: StateFlow<Int> = _adaptiveEvSteps.asStateFlow()
+
   private val _latestScan = MutableStateFlow<ScanRecord?>(null)
   val latestScan: StateFlow<ScanRecord?> = _latestScan.asStateFlow()
 
@@ -123,6 +131,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
   private val _scanPulseTimestampMs = MutableStateFlow(0L)
   val scanPulseTimestampMs: StateFlow<Long> = _scanPulseTimestampMs.asStateFlow()
+
+  private val _scannerFlashPulseNonce = MutableStateFlow(0L)
+  val scannerFlashPulseNonce: StateFlow<Long> = _scannerFlashPulseNonce.asStateFlow()
 
   private val _isHoldLocked = MutableStateFlow(false)
   val isHoldLocked: StateFlow<Boolean> = _isHoldLocked.asStateFlow()
@@ -306,11 +317,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     val nowWall = System.currentTimeMillis()
     _scanPulseTimestampMs.value = nowWall
 
+    if (prefs.developerModeEnabled && prefs.scannerFlashSensationEnabled) {
+      _scannerFlashPulseNonce.value += 1L
+    }
+
     if (prefs.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD) {
       _isHoldLocked.value = true
     }
 
-    // Trigger 0ms GS1 origin + Room cache + optional online API lookup
     triggerProductLookup(detected.code, detected.format, prefs.offlineLookupOnly)
 
     viewModelScope.launch {
@@ -469,6 +483,10 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     _isTorchCurrentlyActive.value = active
   }
 
+  fun updateAdaptiveEvSteps(steps: Int) {
+    _adaptiveEvSteps.value = steps
+  }
+
   fun updateCameraCapabilities(capabilities: CameraCapabilities) {
     _cameraCapabilities.value = capabilities
     val clamped = _desiredZoomRatio.value.coerceIn(capabilities.minZoomRatio, capabilities.maxZoomRatio)
@@ -477,11 +495,16 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
-  fun updateZoomRatio(zoomRatio: Float) {
+  fun onManualZoomSelected(zoomRatio: Float) {
     notifyUserActivity()
     val caps = _cameraCapabilities.value
-    val clamped = zoomRatio.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)
-    _desiredZoomRatio.value = clamped
+    _desiredZoomRatio.value = zoomRatio.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)
+    _manualZoomNonce.value += 1L
+  }
+
+  fun onAutoZoomRequested(zoomRatio: Float) {
+    val caps = _cameraCapabilities.value
+    _desiredZoomRatio.value = zoomRatio.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)
   }
 
   fun triggerFocusRing(x: Float, y: Float) {
@@ -506,13 +529,58 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     updatePrefs { it.copy(flashMode = next) }
   }
 
-  fun toggleHighContrastMode() {
+  fun setDeveloperModeEnabled(enabled: Boolean) {
+    updatePrefs {
+      if (enabled) {
+        it.copy(developerModeEnabled = true)
+      } else {
+        // Restore automatic optimal defaults when exiting Developer Mode
+        it.copy(
+          developerModeEnabled = false,
+          contrastMode = ContrastMode.AUTO,
+          evMode = EvMode.AUTO,
+          autoZoomEnabled = true,
+          barcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY,
+          monochromePreviewInHighContrast = false,
+          showTelemetryOverlay = false,
+          scannerFlashSensationEnabled = false,
+        )
+      }
+    }
+  }
+
+  fun cycleContrastMode() {
     notifyUserActivity()
-    updatePrefs { it.copy(highContrastMode = !it.highContrastMode) }
+    val next = when (preferences.value.contrastMode) {
+      ContrastMode.AUTO -> ContrastMode.FORCE_HIGH
+      ContrastMode.FORCE_HIGH -> ContrastMode.OFF
+      ContrastMode.OFF -> ContrastMode.AUTO
+    }
+    updatePrefs {
+      it.copy(
+        contrastMode = next,
+        highContrastMode = next == ContrastMode.FORCE_HIGH,
+      )
+    }
+  }
+
+  fun setContrastMode(mode: ContrastMode) {
+    notifyUserActivity()
+    updatePrefs {
+      it.copy(
+        contrastMode = mode,
+        highContrastMode = mode == ContrastMode.FORCE_HIGH,
+      )
+    }
   }
 
   fun toggleMonochromePreviewInHighContrast(enabled: Boolean) {
     updatePrefs { it.copy(monochromePreviewInHighContrast = enabled) }
+  }
+
+  fun setEvMode(mode: EvMode) {
+    notifyUserActivity()
+    updatePrefs { it.copy(evMode = mode) }
   }
 
   fun toggleAntiGlareAutoEv() {
@@ -524,12 +592,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     notifyUserActivity()
     val caps = _cameraCapabilities.value
     val clamped = steps.coerceIn(caps.evMinIndex, caps.evMaxIndex)
-    val prefs = preferences.value
-    if (_isTorchCurrentlyActive.value && prefs.antiGlareAutoEv) {
-      updatePrefs { it.copy(torchEvSteps = clamped) }
-    } else {
-      updatePrefs { it.copy(manualEvSteps = clamped) }
-    }
+    updatePrefs { it.copy(evMode = EvMode.MANUAL, manualEvSteps = clamped) }
   }
 
   fun toggleBeep() {
@@ -542,13 +605,19 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     updatePrefs { it.copy(vibrateEnabled = !it.vibrateEnabled) }
   }
 
-  fun toggleBarcodeFormatMode() {
+  fun cycleBarcodeFormatMode() {
     notifyUserActivity()
     val next = when (preferences.value.barcodeFormatMode) {
-      BarcodeFormatMode.ONE_D_AND_2D -> BarcodeFormatMode.ONE_D_FAST
+      BarcodeFormatMode.AUTO_1D_PRIORITY -> BarcodeFormatMode.ONE_D_FAST
       BarcodeFormatMode.ONE_D_FAST -> BarcodeFormatMode.ONE_D_AND_2D
+      BarcodeFormatMode.ONE_D_AND_2D -> BarcodeFormatMode.AUTO_1D_PRIORITY
     }
     updatePrefs { it.copy(barcodeFormatMode = next) }
+  }
+
+  fun setBarcodeFormatMode(mode: BarcodeFormatMode) {
+    notifyUserActivity()
+    updatePrefs { it.copy(barcodeFormatMode = mode) }
   }
 
   fun toggleScanCaptureMode() {
@@ -563,8 +632,24 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     updatePrefs { it.copy(scanCaptureMode = next) }
   }
 
+  fun setScanCaptureMode(mode: ScanCaptureMode) {
+    notifyUserActivity()
+    if (mode == ScanCaptureMode.CONTINUOUS) {
+      _isHoldLocked.value = false
+    }
+    updatePrefs { it.copy(scanCaptureMode = mode) }
+  }
+
   fun setDefaultLaunchZoom(zoom: Float) {
     updatePrefs { it.copy(defaultZoomRatio = zoom) }
+  }
+
+  fun setAutoZoomEnabled(enabled: Boolean) {
+    updatePrefs { it.copy(autoZoomEnabled = enabled) }
+  }
+
+  fun setScannerFlashSensationEnabled(enabled: Boolean) {
+    updatePrefs { it.copy(scannerFlashSensationEnabled = enabled) }
   }
 
   fun setDuplicateCooldownMs(cooldownMs: Long) {
@@ -646,10 +731,13 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     val prefs = preferences.value
     val caps = _cameraCapabilities.value
     if (!caps.evSupported) return 0
-    val desired = if (_isTorchCurrentlyActive.value && prefs.antiGlareAutoEv) {
-      prefs.torchEvSteps
-    } else {
-      prefs.manualEvSteps
+    val desired = when (prefs.evMode) {
+      EvMode.AUTO -> _adaptiveEvSteps.value
+      EvMode.MANUAL -> if (_isTorchCurrentlyActive.value && prefs.antiGlareAutoEv) {
+        prefs.torchEvSteps
+      } else {
+        prefs.manualEvSteps
+      }
     }
     return desired.coerceIn(caps.evMinIndex, caps.evMaxIndex)
   }

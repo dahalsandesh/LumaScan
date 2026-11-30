@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
@@ -82,6 +83,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
+import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.ProductLookupState
 import com.lumascan.scanner.model.ScanCaptureMode
@@ -164,7 +167,8 @@ fun TopScannerHud(
               text = when {
                 isPairingQrMode -> "PAIR QR"
                 isHoldLocked -> "HOLD"
-                else -> preferences.barcodeFormatMode.shortLabel
+                preferences.developerModeEnabled -> preferences.barcodeFormatMode.shortLabel
+                else -> "AUTO"
               },
               style = MonoCodeStyle.copy(fontSize = 11.sp),
               color = when {
@@ -176,43 +180,38 @@ fun TopScannerHud(
           }
         }
 
+        // Keep standard user view clutter-free; only show essential active cues (LED / Auto-Zoom)
         Row(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          StatusMicroBadge(
-            text = buildString {
-              if (telemetry.decodeLatencyMs > 0L) {
-                append("${telemetry.decodeLatencyMs} ms")
-              } else {
-                append("-- ms")
-              }
-              if (telemetry.fps > 0f) {
-                append(String.format(Locale.US, " · %.1f fps", telemetry.fps))
-              }
-            },
-            accentColor = TextSecondary,
-          )
-
-          StatusMicroBadge(
-            text = String.format(Locale.US, "%.1fx", currentZoomRatio),
-            accentColor = CyanInfo,
-          )
-
           if (isTorchActive) {
             StatusMicroBadge(
-              text = if (preferences.flashMode == FlashMode.AUTO) "AUTO LED" else "LED ON",
+              text = if (preferences.flashMode == FlashMode.AUTO) "AUTO LIGHT" else "LIGHT ON",
               accentColor = AmberPulse,
               containerColor = AmberDim.copy(alpha = 0.85f),
             )
           }
 
-          if (preferences.highContrastMode) {
+          if (telemetry.autoZoomActive && !preferences.developerModeEnabled) {
             StatusMicroBadge(
-              text = "HI-CON",
-              accentColor = EmeraldLaser,
-              containerColor = EmeraldDim.copy(alpha = 0.85f),
+              text = String.format(Locale.US, "AUTO %.1fx", currentZoomRatio),
+              accentColor = CyanInfo,
             )
+          }
+
+          if (preferences.developerModeEnabled) {
+            StatusMicroBadge(
+              text = String.format(Locale.US, "%.1fx", currentZoomRatio),
+              accentColor = CyanInfo,
+            )
+            if (telemetry.autoContrastActive) {
+              StatusMicroBadge(
+                text = String.format(Locale.US, "STRETCH %.1fx", telemetry.autoContrastGain),
+                accentColor = EmeraldLaser,
+                containerColor = EmeraldDim.copy(alpha = 0.85f),
+              )
+            }
           }
         }
       }
@@ -295,22 +294,25 @@ fun TopScannerHud(
       }
     }
 
-    if (preferences.showTelemetryOverlay) {
+    if (preferences.developerModeEnabled && preferences.showTelemetryOverlay) {
       Surface(
-        color = Color(0xCC0D1117),
+        color = Color(0xD80D1117),
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
       ) {
         Text(
           text = String.format(
             Locale.US,
-            "DEV TELEMETRY · FPS %.1f (capped <=10) · Y-Luma %.0f/255 · Decode %d ms · Zoom %.1fx%s",
+            "DEV · %.1f fps · Luma %.0f · DR %d · Edges %d · EV %+d · Zoom %.1fx · %d ms%s",
             telemetry.fps,
             telemetry.meanLuminance,
-            telemetry.decodeLatencyMs,
+            telemetry.dynamicRange,
+            telemetry.edgeEnergyCount,
+            telemetry.adaptiveEvSteps,
             currentZoomRatio,
+            telemetry.decodeLatencyMs,
             if (telemetry.lastLookupSource.isNotBlank()) {
-              " · Lookup ${telemetry.lastLookupSource} (${telemetry.lastLookupResolutionMs} ms)"
+              " · ${telemetry.lastLookupSource} (${telemetry.lastLookupResolutionMs}ms)"
             } else {
               ""
             },
@@ -659,10 +661,10 @@ fun BottomControlDeck(
   activeEvSteps: Int,
   onZoomSelected: (Float) -> Unit,
   onCycleFlash: () -> Unit,
-  onToggleHighContrast: () -> Unit,
+  onCycleContrastMode: () -> Unit,
   onEvStepsChanged: (Int) -> Unit,
-  onToggleAntiGlareAutoEv: () -> Unit,
-  onToggleFormatMode: () -> Unit,
+  onSetEvAutoMode: () -> Unit,
+  onCycleFormatMode: () -> Unit,
   onToggleCaptureMode: () -> Unit,
   onToggleBeep: () -> Unit,
   onToggleVibrate: () -> Unit,
@@ -670,8 +672,13 @@ fun BottomControlDeck(
   var evPanelExpanded by remember { mutableStateOf(false) }
 
   val maxSliderZoom = capabilities.maxZoomRatio.coerceIn(capabilities.minZoomRatio, 6.0f)
-  val zoomPresets = remember(capabilities.minZoomRatio, capabilities.maxZoomRatio) {
-    listOf(1.0f, 1.5f, 2.0f, 3.0f).filter {
+  val zoomPresets = remember(capabilities.minZoomRatio, capabilities.maxZoomRatio, preferences.developerModeEnabled) {
+    val raw = if (preferences.developerModeEnabled) {
+      listOf(1.0f, 1.5f, 2.0f, 3.0f)
+    } else {
+      listOf(1.0f, 1.5f, 2.5f)
+    }
+    raw.filter {
       it >= capabilities.minZoomRatio - 0.05f && it <= capabilities.maxZoomRatio + 0.05f
     }.ifEmpty { listOf(capabilities.minZoomRatio) }
   }
@@ -689,7 +696,8 @@ fun BottomControlDeck(
         .padding(top = 12.dp, bottom = 10.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      AnimatedVisibility(visible = evPanelExpanded && capabilities.evSupported) {
+      // Expandable Manual EV drawer (Developer Mode only)
+      AnimatedVisibility(visible = preferences.developerModeEnabled && evPanelExpanded && capabilities.evSupported) {
         Column(
           modifier = Modifier
             .fillMaxWidth()
@@ -707,30 +715,19 @@ fun BottomControlDeck(
           ) {
             val evValue = activeEvSteps * capabilities.evStep
             Text(
-              text = String.format(Locale.US, "Exposure Comp: %+.1f EV", evValue),
+              text = String.format(Locale.US, "EV: %+.1f (%s)", evValue, preferences.evMode.name),
               style = MonoCodeStyle.copy(fontSize = 12.sp),
               color = if (activeEvSteps < 0) CyanInfo else TextPrimary,
             )
             FilterChip(
-              selected = preferences.antiGlareAutoEv,
-              onClick = onToggleAntiGlareAutoEv,
-              label = {
-                Text(
-                  text = "Auto -EV w/ LED",
-                  style = MaterialTheme.typography.labelSmall,
-                )
-              },
+              selected = preferences.evMode == EvMode.AUTO,
+              onClick = onSetEvAutoMode,
+              label = { Text("Auto Anti-Glare", style = MaterialTheme.typography.labelSmall) },
               colors = FilterChipDefaults.filterChipColors(
                 selectedContainerColor = EmeraldDim,
                 selectedLabelColor = EmeraldLaser,
                 containerColor = CharcoalSurface,
                 labelColor = TextSecondary,
-              ),
-              border = FilterChipDefaults.filterChipBorder(
-                enabled = true,
-                selected = preferences.antiGlareAutoEv,
-                borderColor = SlateBorder,
-                selectedBorderColor = EmeraldLaser.copy(alpha = 0.6f),
               ),
             )
           }
@@ -749,14 +746,15 @@ fun BottomControlDeck(
         }
       }
 
+      // Zoom Controls: compact presets for standard users, full slider + presets for Developer Mode
       Row(
         modifier = Modifier
           .fillMaxWidth()
           .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           zoomPresets.forEach { preset ->
             val clampedPreset = preset.coerceIn(capabilities.minZoomRatio, capabilities.maxZoomRatio)
             val isSelected = abs(currentZoomRatio - clampedPreset) < 0.12f
@@ -773,108 +771,188 @@ fun BottomControlDeck(
                 text = String.format(Locale.US, "%.1fx", preset),
                 style = MonoCodeStyle.copy(fontSize = 11.sp),
                 color = if (isSelected) EmeraldLaser else TextSecondary,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
               )
             }
           }
         }
 
-        Slider(
-          modifier = Modifier.weight(1f),
-          value = currentZoomRatio.coerceIn(capabilities.minZoomRatio, maxSliderZoom),
-          onValueChange = onZoomSelected,
-          valueRange = capabilities.minZoomRatio..maxSliderZoom.coerceAtLeast(capabilities.minZoomRatio + 0.1f),
-          colors = SliderDefaults.colors(
-            thumbColor = EmeraldLaser,
-            activeTrackColor = EmeraldLaser,
-            inactiveTrackColor = SlateBorder,
-          ),
-        )
+        if (preferences.developerModeEnabled) {
+          Spacer(modifier = Modifier.width(8.dp))
+          Slider(
+            modifier = Modifier.weight(1f),
+            value = currentZoomRatio.coerceIn(capabilities.minZoomRatio, maxSliderZoom),
+            onValueChange = onZoomSelected,
+            valueRange = capabilities.minZoomRatio..maxSliderZoom.coerceAtLeast(capabilities.minZoomRatio + 0.1f),
+            colors = SliderDefaults.colors(
+              thumbColor = EmeraldLaser,
+              activeTrackColor = EmeraldLaser,
+              inactiveTrackColor = SlateBorder,
+            ),
+          )
+        } else {
+          Text(
+            text = String.format(Locale.US, "%.1fx", currentZoomRatio),
+            style = MonoCodeStyle.copy(fontSize = 12.sp),
+            color = TextSecondary,
+          )
+        }
       }
 
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState())
-          .padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        DeckToggleTile(
-          icon = when (preferences.flashMode) {
-            FlashMode.AUTO -> Icons.Rounded.FlashAuto
-            FlashMode.ON -> Icons.Rounded.FlashOn
-            FlashMode.OFF -> Icons.Rounded.FlashOff
-          },
-          label = preferences.flashMode.label,
-          active = isTorchActive || preferences.flashMode == FlashMode.ON,
-          activeColor = AmberPulse,
-          activeContainer = AmberDim,
-          enabled = capabilities.hasFlashUnit,
-          onClick = onCycleFlash,
-        )
+      if (!preferences.developerModeEnabled) {
+        // Minimal, intuitive 4-action dock for everyday operators
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          DeckToggleTile(
+            modifier = Modifier.weight(1f),
+            icon = when (preferences.flashMode) {
+              FlashMode.AUTO -> Icons.Rounded.FlashAuto
+              FlashMode.ON -> Icons.Rounded.FlashOn
+              FlashMode.OFF -> Icons.Rounded.FlashOff
+            },
+            label = when (preferences.flashMode) {
+              FlashMode.AUTO -> "LIGHT AUTO"
+              FlashMode.ON -> "LIGHT ON"
+              FlashMode.OFF -> "LIGHT OFF"
+            },
+            active = isTorchActive || preferences.flashMode == FlashMode.ON,
+            activeColor = AmberPulse,
+            activeContainer = AmberDim,
+            enabled = capabilities.hasFlashUnit,
+            onClick = onCycleFlash,
+          )
 
-        DeckToggleTile(
-          icon = Icons.Rounded.Contrast,
-          label = "HI-CON",
-          active = preferences.highContrastMode,
-          activeColor = EmeraldLaser,
-          activeContainer = EmeraldDim,
-          onClick = onToggleHighContrast,
-        )
+          DeckToggleTile(
+            modifier = Modifier.weight(1f),
+            icon = if (preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD) {
+              Icons.Rounded.PauseCircle
+            } else {
+              Icons.Rounded.CropFree
+            },
+            label = if (preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD) "HOLD" else "CONTINUOUS",
+            active = preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD,
+            activeColor = AmberPulse,
+            activeContainer = AmberDim,
+            onClick = onToggleCaptureMode,
+          )
 
-        DeckToggleTile(
-          icon = Icons.Rounded.Exposure,
-          label = if (activeEvSteps != 0) "EV ${if (activeEvSteps > 0) "+" else ""}$activeEvSteps" else "EV",
-          active = evPanelExpanded || activeEvSteps < 0,
-          activeColor = CyanInfo,
-          activeContainer = Color(0xFF0E2C3E),
-          enabled = capabilities.evSupported,
-          onClick = { evPanelExpanded = !evPanelExpanded },
-        )
+          DeckToggleTile(
+            modifier = Modifier.weight(1f),
+            icon = if (preferences.beepEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+            label = "BEEP",
+            active = preferences.beepEnabled,
+            activeColor = EmeraldLaser,
+            activeContainer = EmeraldDim,
+            onClick = onToggleBeep,
+          )
 
-        DeckToggleTile(
-          icon = if (preferences.barcodeFormatMode == BarcodeFormatMode.ONE_D_FAST) {
-            Icons.Rounded.ViewWeek
-          } else {
-            Icons.Rounded.QrCodeScanner
-          },
-          label = preferences.barcodeFormatMode.shortLabel,
-          active = preferences.barcodeFormatMode == BarcodeFormatMode.ONE_D_FAST,
-          activeColor = EmeraldLaser,
-          activeContainer = EmeraldDim,
-          onClick = onToggleFormatMode,
-        )
+          DeckToggleTile(
+            modifier = Modifier.weight(1f),
+            icon = Icons.Rounded.Vibration,
+            label = "VIBRATE",
+            active = preferences.vibrateEnabled,
+            activeColor = EmeraldLaser,
+            activeContainer = EmeraldDim,
+            onClick = onToggleVibrate,
+          )
+        }
+      } else {
+        // Full Developer Control Deck
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          DeckToggleTile(
+            modifier = Modifier.width(66.dp),
+            icon = when (preferences.flashMode) {
+              FlashMode.AUTO -> Icons.Rounded.FlashAuto
+              FlashMode.ON -> Icons.Rounded.FlashOn
+              FlashMode.OFF -> Icons.Rounded.FlashOff
+            },
+            label = preferences.flashMode.label,
+            active = isTorchActive || preferences.flashMode == FlashMode.ON,
+            activeColor = AmberPulse,
+            activeContainer = AmberDim,
+            enabled = capabilities.hasFlashUnit,
+            onClick = onCycleFlash,
+          )
 
-        DeckToggleTile(
-          icon = if (preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD) {
-            Icons.Rounded.PauseCircle
-          } else {
-            Icons.Rounded.CropFree
-          },
-          label = preferences.scanCaptureMode.shortLabel,
-          active = preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD,
-          activeColor = AmberPulse,
-          activeContainer = AmberDim,
-          onClick = onToggleCaptureMode,
-        )
+          DeckToggleTile(
+            modifier = Modifier.width(66.dp),
+            icon = Icons.Rounded.Contrast,
+            label = "C:${preferences.contrastMode.shortLabel}",
+            active = preferences.contrastMode != ContrastMode.OFF,
+            activeColor = EmeraldLaser,
+            activeContainer = EmeraldDim,
+            onClick = onCycleContrastMode,
+          )
 
-        DeckToggleTile(
-          icon = if (preferences.beepEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-          label = "BEEP",
-          active = preferences.beepEnabled,
-          activeColor = EmeraldLaser,
-          activeContainer = EmeraldDim,
-          onClick = onToggleBeep,
-        )
+          DeckToggleTile(
+            modifier = Modifier.width(66.dp),
+            icon = Icons.Rounded.Exposure,
+            label = if (preferences.evMode == EvMode.AUTO) "EV:AUTO" else "EV:$activeEvSteps",
+            active = evPanelExpanded || activeEvSteps != 0,
+            activeColor = CyanInfo,
+            activeContainer = Color(0xFF0E2C3E),
+            enabled = capabilities.evSupported,
+            onClick = { evPanelExpanded = !evPanelExpanded },
+          )
 
-        DeckToggleTile(
-          icon = Icons.Rounded.Vibration,
-          label = "VIB",
-          active = preferences.vibrateEnabled,
-          activeColor = EmeraldLaser,
-          activeContainer = EmeraldDim,
-          onClick = onToggleVibrate,
-        )
+          DeckToggleTile(
+            modifier = Modifier.width(66.dp),
+            icon = when (preferences.barcodeFormatMode) {
+              BarcodeFormatMode.AUTO_1D_PRIORITY -> Icons.Rounded.AutoAwesome
+              BarcodeFormatMode.ONE_D_FAST -> Icons.Rounded.ViewWeek
+              BarcodeFormatMode.ONE_D_AND_2D -> Icons.Rounded.QrCodeScanner
+            },
+            label = preferences.barcodeFormatMode.shortLabel,
+            active = preferences.barcodeFormatMode != BarcodeFormatMode.ONE_D_AND_2D,
+            activeColor = EmeraldLaser,
+            activeContainer = EmeraldDim,
+            onClick = onCycleFormatMode,
+          )
+
+          DeckToggleTile(
+            modifier = Modifier.width(66.dp),
+            icon = if (preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD) {
+              Icons.Rounded.PauseCircle
+            } else {
+              Icons.Rounded.CropFree
+            },
+            label = preferences.scanCaptureMode.shortLabel,
+            active = preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD,
+            activeColor = AmberPulse,
+            activeContainer = AmberDim,
+            onClick = onToggleCaptureMode,
+          )
+
+          DeckToggleTile(
+            modifier = Modifier.width(66.dp),
+            icon = if (preferences.beepEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+            label = "BEEP",
+            active = preferences.beepEnabled,
+            activeColor = EmeraldLaser,
+            activeContainer = EmeraldDim,
+            onClick = onToggleBeep,
+          )
+
+          DeckToggleTile(
+            modifier = Modifier.width(66.dp),
+            icon = Icons.Rounded.Vibration,
+            label = "VIB",
+            active = preferences.vibrateEnabled,
+            activeColor = EmeraldLaser,
+            activeContainer = EmeraldDim,
+            onClick = onToggleVibrate,
+          )
+        }
       }
     }
   }
@@ -905,6 +983,7 @@ private fun HudRoundIconButton(
 
 @Composable
 private fun DeckToggleTile(
+  modifier: Modifier = Modifier,
   icon: ImageVector,
   label: String,
   active: Boolean,
@@ -930,8 +1009,7 @@ private fun DeckToggleTile(
   }
 
   Column(
-    modifier = Modifier
-      .width(64.dp)
+    modifier = modifier
       .clip(RoundedCornerShape(14.dp))
       .background(bg)
       .border(1.dp, border, RoundedCornerShape(14.dp))
