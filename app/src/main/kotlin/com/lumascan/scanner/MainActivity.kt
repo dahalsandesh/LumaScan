@@ -1,0 +1,295 @@
+package com.lumascan.scanner
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lumascan.scanner.ui.ScannerViewModel
+import com.lumascan.scanner.ui.components.BottomControlDeck
+import com.lumascan.scanner.ui.components.CameraScannerViewport
+import com.lumascan.scanner.ui.components.FloatingScanResultCard
+import com.lumascan.scanner.ui.components.ReticleOverlay
+import com.lumascan.scanner.ui.components.TopScannerHud
+import com.lumascan.scanner.ui.screens.CameraPermissionScreen
+import com.lumascan.scanner.ui.screens.HistoryBottomSheet
+import com.lumascan.scanner.ui.screens.SettingsBottomSheet
+import com.lumascan.scanner.ui.theme.LumaScanTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+  private val viewModel: ScannerViewModel by viewModels()
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    val splashScreen = installSplashScreen()
+    super.onCreate(savedInstanceState)
+
+    // Dismiss native splash immediately once preferences & initial state load (zero fake delay)
+    splashScreen.setKeepOnScreenCondition { !viewModel.isInitialReady.value }
+
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+    )
+
+    setContent {
+      LumaScanTheme {
+        LumaScanRoot(
+          activity = this,
+          viewModel = viewModel,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LumaScanRoot(
+  activity: ComponentActivity,
+  viewModel: ScannerViewModel,
+) {
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val coroutineScope = rememberCoroutineScope()
+
+  var hasCameraPermission by remember {
+    mutableStateOf(
+      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED,
+    )
+  }
+  var permissionRequestedOnce by remember { mutableStateOf(false) }
+  var permanentlyDenied by remember { mutableStateOf(false) }
+
+  val permissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    hasCameraPermission = granted
+    permissionRequestedOnce = true
+    if (!granted) {
+      permanentlyDenied = !ActivityCompat.shouldShowRequestPermissionRationale(
+        activity,
+        Manifest.permission.CAMERA,
+      )
+    } else {
+      permanentlyDenied = false
+    }
+  }
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+          PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = granted
+        if (granted) {
+          permanentlyDenied = false
+        }
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  if (!hasCameraPermission) {
+    CameraPermissionScreen(
+      permanentlyDenied = permanentlyDenied && permissionRequestedOnce,
+      onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+      onOpenAppSettings = {
+        val intent = Intent(
+          Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+          Uri.fromParts("package", context.packageName, null),
+        )
+        context.startActivity(intent)
+      },
+    )
+    return
+  }
+
+  val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+  val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+  val capabilities by viewModel.cameraCapabilities.collectAsStateWithLifecycle()
+  val desiredZoomRatio by viewModel.desiredZoomRatio.collectAsStateWithLifecycle()
+  val latestScan by viewModel.latestScan.collectAsStateWithLifecycle()
+  val pulseMs by viewModel.scanPulseTimestampMs.collectAsStateWithLifecycle()
+  val isHoldLocked by viewModel.isHoldLocked.collectAsStateWithLifecycle()
+  val focusRing by viewModel.focusRing.collectAsStateWithLifecycle()
+  val isTorchActive by viewModel.isTorchCurrentlyActive.collectAsStateWithLifecycle()
+  val historyRecords by viewModel.historyRecords.collectAsStateWithLifecycle()
+  val aggregatedHistory by viewModel.aggregatedHistory.collectAsStateWithLifecycle()
+  val webhookState by viewModel.webhookState.collectAsStateWithLifecycle()
+
+  var showHistorySheet by remember { mutableStateOf(false) }
+  var showSettingsSheet by remember { mutableStateOf(false) }
+
+  val activeEvSteps = viewModel.effectiveEvSteps()
+
+  Box(modifier = Modifier.fillMaxSize()) {
+    CameraScannerViewport(
+      modifier = Modifier.fillMaxSize(),
+      desiredZoomRatio = desiredZoomRatio,
+      flashMode = preferences.flashMode,
+      highContrastMode = preferences.highContrastMode,
+      monochromePreviewInHighContrast = preferences.monochromePreviewInHighContrast,
+      barcodeFormatMode = preferences.barcodeFormatMode,
+      isHoldLocked = isHoldLocked || showHistorySheet || showSettingsSheet,
+      desiredEvIndex = activeEvSteps,
+      onZoomRatioChanged = viewModel::updateZoomRatio,
+      onCapabilitiesResolved = viewModel::updateCameraCapabilities,
+      onBarcodeDetected = viewModel::onBarcodeDetected,
+      onTelemetryUpdated = viewModel::updateTelemetry,
+      onTorchActiveChanged = viewModel::updateTorchActive,
+      onTapFocus = { offset -> viewModel.triggerFocusRing(offset.x, offset.y) },
+    )
+
+    ReticleOverlay(
+      modifier = Modifier.fillMaxSize(),
+      formatMode = preferences.barcodeFormatMode,
+      isHoldLocked = isHoldLocked,
+      scanPulseTimestampMs = pulseMs,
+      focusRing = focusRing,
+    )
+
+    TopScannerHud(
+      modifier = Modifier.align(Alignment.TopCenter),
+      preferences = preferences,
+      telemetry = telemetry,
+      currentZoomRatio = desiredZoomRatio,
+      isTorchActive = isTorchActive,
+      isHoldLocked = isHoldLocked,
+      historyCount = historyRecords.size,
+      onOpenHistory = { showHistorySheet = true },
+      onOpenSettings = { showSettingsSheet = true },
+    )
+
+    Column(
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .fillMaxWidth(),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      FloatingScanResultCard(
+        scanRecord = latestScan,
+        isHoldLocked = isHoldLocked,
+        onCopy = { record -> copyToClipboard(context, record.code) },
+        onShare = { record -> shareText(context, record.code, record.format) },
+        onResumeHold = viewModel::resumeFromHold,
+        onDismiss = viewModel::dismissLatestScanPill,
+      )
+
+      BottomControlDeck(
+        preferences = preferences,
+        capabilities = capabilities,
+        currentZoomRatio = desiredZoomRatio,
+        isTorchActive = isTorchActive,
+        activeEvSteps = activeEvSteps,
+        onZoomSelected = viewModel::updateZoomRatio,
+        onCycleFlash = viewModel::cycleFlashMode,
+        onToggleHighContrast = viewModel::toggleHighContrastMode,
+        onEvStepsChanged = viewModel::setActiveEvSteps,
+        onToggleAntiGlareAutoEv = viewModel::toggleAntiGlareAutoEv,
+        onToggleFormatMode = viewModel::toggleBarcodeFormatMode,
+        onToggleCaptureMode = viewModel::toggleScanCaptureMode,
+        onToggleBeep = viewModel::toggleBeep,
+        onToggleVibrate = viewModel::toggleVibrate,
+      )
+    }
+  }
+
+  if (showHistorySheet) {
+    HistoryBottomSheet(
+      records = historyRecords,
+      aggregatedItems = aggregatedHistory,
+      onDismiss = { showHistorySheet = false },
+      onCopyCode = { code -> copyToClipboard(context, code) },
+      onShareCode = { code, format -> shareText(context, code, format) },
+      onExportCsv = { grouped ->
+        coroutineScope.launch {
+          val uri = viewModel.exportCsvUri(grouped)
+          if (uri != null) {
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+              type = "text/csv"
+              putExtra(Intent.EXTRA_STREAM, uri)
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Export LumaScan CSV"))
+          }
+        }
+      },
+      onDeleteRecord = viewModel::deleteHistoryRecord,
+      onDeleteGroup = viewModel::deleteHistoryGroup,
+      onIncrementGroup = viewModel::incrementQuantityForGroup,
+      onDecrementGroup = viewModel::decrementQuantityForGroup,
+      onClearAll = viewModel::clearHistory,
+    )
+  }
+
+  if (showSettingsSheet) {
+    SettingsBottomSheet(
+      preferences = preferences,
+      capabilities = capabilities,
+      webhookState = webhookState,
+      onDismiss = { showSettingsSheet = false },
+      onDefaultZoomSelected = { zoom ->
+        viewModel.setDefaultLaunchZoom(zoom)
+        viewModel.updateZoomRatio(zoom)
+      },
+      onCooldownChanged = viewModel::setDuplicateCooldownMs,
+      onToggleMonoPreview = viewModel::toggleMonochromePreviewInHighContrast,
+      onToggleAntiGlareAutoEv = viewModel::toggleAntiGlareAutoEv,
+      onWebhookConfigChanged = viewModel::updateWebhookConfig,
+      onTestWebhook = viewModel::testWebhook,
+    )
+  }
+}
+
+private fun copyToClipboard(context: Context, text: String) {
+  val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+  clipboard.setPrimaryClip(ClipData.newPlainText("Barcode", text))
+  Toast.makeText(context, "Copied: $text", Toast.LENGTH_SHORT).show()
+}
+
+private fun shareText(context: Context, code: String, format: String) {
+  val intent = Intent(Intent.ACTION_SEND).apply {
+    type = "text/plain"
+    putExtra(Intent.EXTRA_SUBJECT, "LumaScan ($format)")
+    putExtra(Intent.EXTRA_TEXT, code)
+  }
+  context.startActivity(Intent.createChooser(intent, "Share Scanned Code"))
+}

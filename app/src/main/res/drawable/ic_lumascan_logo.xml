@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Standalone LumaScan Emblem for Permission Screen & Settings/About Header -->
+    <path
+        android:fillColor="#171B22"
+        android:pathData="M24,8 L84,8 A16,16 0 0,1 100,24 L100,84 A16,16 0 0,1 84,100 L24,100 A16,16 0 0,1 8,84 L8,24 A16,16 0 0,1 24,8 Z"
+        android:strokeWidth="1.5"
+        android:strokeColor="#2A323F" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M26,40 L26,29 Q26,26 29,26 L40,26"
+        android:strokeWidth="3.4"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,26 L79,26 Q82,26 82,29 L82,40"
+        android:strokeWidth="3.4"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M26,68 L26,79 Q26,82 29,82 L40,82"
+        android:strokeWidth="3.4"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,82 L79,82 Q82,82 82,79 L82,68"
+        android:strokeWidth="3.4"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:fillColor="#E9EEF5"
+        android:pathData="M36,36h3v36h-3z M41.5,36h1.8v36h-1.8z M45.5,36h4.2v36h-4.2z M52,36h1.8v36h-1.8z M56,36h3v36h-3z M61.2,36h4v36h-4z M67.2,36h1.6v36h-1.6z M70.8,36h2.2v36h-2.2z" />
+
+    <path
+        android:fillColor="#4400E676"
+        android:pathData="M22,50.8 L86,50.8 A3.2,3.2 0 0,1 89.2,54 L89.2,54 A3.2,3.2 0 0,1 86,57.2 L22,57.2 A3.2,3.2 0 0,1 18.8,54 L18.8,54 A3.2,3.2 0 0,1 22,50.8 Z" />
+    <path
+        android:fillColor="#00E676"
+        android:pathData="M22,52.6 L86,52.6 A1.4,1.4 0 0,1 87.4,54 L87.4,54 A1.4,1.4 0 0,1 86,55.4 L22,55.4 A1.4,1.4 0 0,1 20.6,54 L20.6,54 A1.4,1.4 0 0,1 22,52.6 Z" />
+    <path
+        android:fillColor="#C8FFE3"
+        android:pathData="M26,53.4h56v1.2h-56z" />
+
+</vector>

@@ -1,0 +1,49 @@
+package com.lumascan.scanner.data
+
+import com.lumascan.scanner.model.ScanRecord
+import java.time.ZoneOffset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScanHistorySerializerTest {
+
+  @Test
+  fun `json serialization round trips scan records accurately`() {
+    val records = listOf(
+      ScanRecord("id-1", "4902430840200", "EAN-13", 1732980000000L, 14L),
+      ScanRecord("id-2", "https://lumascan.dev", "QR", 1732980005000L, 19L),
+    )
+
+    val encoded = ScanHistorySerializer.encodeRecords(records)
+    val decoded = ScanHistorySerializer.decodeRecords(encoded)
+    assertEquals(records, decoded)
+  }
+
+  @Test
+  fun `aggregateByCodeAndFormat counts quantities and sorts by latest scan`() {
+    val records = listOf(
+      ScanRecord("1", "111222333", "EAN-13", 1000L, 10L),
+      ScanRecord("2", "999888777", "UPC-A", 2000L, 12L),
+      ScanRecord("3", "111222333", "EAN-13", 3000L, 11L),
+    )
+
+    val aggregated = ScanHistorySerializer.aggregateByCodeAndFormat(records)
+    assertEquals(2, aggregated.size)
+    assertEquals("111222333", aggregated[0].code)
+    assertEquals(2, aggregated[0].quantity)
+    assertEquals(3000L, aggregated[0].latestTimestampMs)
+    assertEquals(1, aggregated[1].quantity)
+  }
+
+  @Test
+  fun `toCsv properly escapes quotes and commas`() {
+    val records = listOf(
+      ScanRecord("1", """ITEM,"A",10""", "QR", 1732980000000L, 15L),
+    )
+
+    val csv = ScanHistorySerializer.toCsv(records, ZoneOffset.UTC)
+    assertTrue(csv.contains("timestamp_iso,timestamp_ms,format,code,decode_latency_ms"))
+    assertTrue(csv.contains(""""ITEM,""A"",10""""))
+  }
+}

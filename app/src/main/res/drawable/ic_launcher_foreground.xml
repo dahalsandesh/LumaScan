@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Corner Viewfinder Brackets (kept strictly inside 66dp adaptive safe circle) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,42 L31,33.5 Q31,31 33.5,31 L42,31"
+        android:strokeWidth="3.2"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M66,31 L74.5,31 Q77,31 77,33.5 L77,42"
+        android:strokeWidth="3.2"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M31,66 L31,74.5 Q31,77 33.5,77 L42,77"
+        android:strokeWidth="3.2"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M66,77 L74.5,77 Q77,77 77,74.5 L77,66"
+        android:strokeWidth="3.2"
+        android:strokeColor="#F4F7FA"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Crisp 1D Retail Barcode Bars (upper and lower split slightly for beam legibility) -->
+    <path
+        android:fillColor="#E9EEF5"
+        android:pathData="M38,39h2.6v30h-2.6z M42.6,39h1.5v30h-1.5z M46,39h3.8v30h-3.8z M51.8,39h1.5v30h-1.5z M55.2,39h2.6v30h-2.6z M59.8,39h3.6v30h-3.6z M65.2,39h1.4v30h-1.4z M68.4,39h1.8v30h-1.8z" />
+
+    <!-- Electric Emerald Laser Scan Beam + Glow -->
+    <path
+        android:fillColor="#4400E676"
+        android:pathData="M27.5,51.2 L80.5,51.2 A2.8,2.8 0 0,1 83.3,54 L83.3,54 A2.8,2.8 0 0,1 80.5,56.8 L27.5,56.8 A2.8,2.8 0 0,1 24.7,54 L24.7,54 A2.8,2.8 0 0,1 27.5,51.2 Z" />
+    <path
+        android:fillColor="#00E676"
+        android:pathData="M27,52.8 L81,52.8 A1.2,1.2 0 0,1 82.2,54 L82.2,54 A1.2,1.2 0 0,1 81,55.2 L27,55.2 A1.2,1.2 0 0,1 25.8,54 L25.8,54 A1.2,1.2 0 0,1 27,52.8 Z" />
+    <path
+        android:fillColor="#C8FFE3"
+        android:pathData="M30,53.5h48v1h-48z" />
+
+</vector>
