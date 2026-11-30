@@ -6,7 +6,7 @@
 
 ## Download & Install APK
 
-1. Download the pre-built release APK directly from **[GitHub Releases](https://github.com/dahalsandesh/LumaScan/releases)** (asset: `lumascan-v0.1.0.apk`, also mirrored locally at `dist/lumascan-v0.1.0.apk`).
+1. Download the pre-built APK directly from **[GitHub Releases](https://github.com/dahalsandesh/LumaScan/releases/tag/v0.1.0)** (`lumascan-v0.1.0-debug.apk` for direct CI-built installation, or the signed `lumascan-v0.1.0.apk` release build at `dist/lumascan-v0.1.0.apk`).
 2. Transfer or download the `.apk` onto your Android device (**Android 8.0 / API 26+**).
 3. Tap the downloaded APK file. If prompted, enable **Install unknown apps** for your browser or file manager (`Settings -> Apps -> Special app access -> Install unknown apps`).
 4. Launch **LumaScan** and grant **Camera** permission when prompted.
