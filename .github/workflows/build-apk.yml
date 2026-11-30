@@ -75,15 +75,33 @@ jobs:
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk "build-artifacts/${PREFIX}.apk"
           elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            KS_PATH="$HOME/.android/debug.keystore"
+            KS_ALIAS="androiddebugkey"
+            KS_PASS="android"
+            if [ ! -f "$KS_PATH" ]; then
+              KS_PATH="/tmp/ci-preview.keystore"
+              KS_ALIAS="lumascan-ci"
+              rm -f "$KS_PATH"
+              keytool -genkeypair -noprompt \
+                -keystore "$KS_PATH" \
+                -alias "$KS_ALIAS" \
+                -keyalg RSA -keysize 2048 -validity 3650 \
+                -storepass "$KS_PASS" -keypass "$KS_PASS" \
+                -dname "CN=LumaScan CI Preview, O=LumaScan, C=US"
+            fi
             BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-            "$BUILD_TOOLS_DIR/zipalign" -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk /tmp/lumascan-aligned.apk
+            echo "Signing release APK using $BUILD_TOOLS_DIR and $KS_PATH"
+            "$BUILD_TOOLS_DIR/zipalign" -p -f 4 \
+              app/build/outputs/apk/release/app-release-unsigned.apk \
+              /tmp/lumascan-aligned.apk
             "$BUILD_TOOLS_DIR/apksigner" sign \
-              --ks "$HOME/.android/debug.keystore" \
-              --ks-pass pass:android \
-              --key-pass pass:android \
+              --ks "$KS_PATH" \
+              --ks-key-alias "$KS_ALIAS" \
+              --ks-pass "pass:$KS_PASS" \
+              --key-pass "pass:$KS_PASS" \
               --out "build-artifacts/${PREFIX}.apk" \
               /tmp/lumascan-aligned.apk
-            "$BUILD_TOOLS_DIR/apksigner" verify "build-artifacts/${PREFIX}.apk"
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose "build-artifacts/${PREFIX}.apk"
           fi
 
       - name: Upload APK build artifacts
