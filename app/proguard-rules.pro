@@ -1,7 +1,10 @@
-# Keep ML Kit bundled barcode scanner classes and native JNI hooks
--keep class com.google.mlkit.vision.barcode.** { *; }
--keep class com.google.mlkit.vision.common.** { *; }
+# Keep ML Kit / Firebase ComponentRegistrars and their no-arg constructors under R8 Full Mode
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}
+-keep class com.google.mlkit.** { *; }
 -keep class com.google.android.libraries.barhopper.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode_bundled.** { *; }
 -dontwarn com.google.mlkit.**
 
 # Keep CameraX Camera2 implementation classes referenced via reflection/metadata
@@ -25,14 +28,6 @@
 -keepclasseswithmembers class com.lumascan.scanner.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
-
-# Keep Room Database, Entities, DAOs, and generated _Impl classes
--keep class * extends androidx.room.RoomDatabase
--keep @androidx.room.Entity class * { *; }
--keepclassmembers class * {
-    @androidx.room.Dao *;
-}
--dontwarn androidx.room.**
 
 # OkHttp optional platform annotations
 -dontwarn okhttp3.**
