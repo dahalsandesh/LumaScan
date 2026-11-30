@@ -26,6 +26,14 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# Keep Room Database, Entities, DAOs, and generated _Impl classes
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
+-keepclassmembers class * {
+    @androidx.room.Dao *;
+}
+-dontwarn androidx.room.**
+
 # OkHttp optional platform annotations
 -dontwarn okhttp3.**
 -dontwarn okio.**

@@ -5,6 +5,7 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
+  alias(libs.plugins.ksp)
 }
 
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -38,8 +39,8 @@ android {
     applicationId = "com.lumascan.scanner"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "0.1.0"
+    versionCode = 2
+    versionName = "0.2.0"
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -122,6 +123,10 @@ dependencies {
   implementation(libs.androidx.camera.view)
 
   implementation(libs.mlkit.barcode.scanning)
+
+  implementation(libs.androidx.room.runtime)
+  implementation(libs.androidx.room.ktx)
+  ksp(libs.androidx.room.compiler)
 
   implementation(libs.androidx.datastore.preferences)
   implementation(libs.kotlinx.serialization.json)

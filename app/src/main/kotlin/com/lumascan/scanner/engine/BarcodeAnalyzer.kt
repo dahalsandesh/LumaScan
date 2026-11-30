@@ -27,15 +27,10 @@ class BarcodeAnalyzer(
 
   private val yPlaneProcessor = YPlaneProcessor()
   private val autoFlashController = AutoFlashController()
+  private val frameThrottle = FrameThrottle(minIntervalMs = 100L)
 
   @Volatile
   var formatMode: BarcodeFormatMode = BarcodeFormatMode.ONE_D_AND_2D
-    set(value) {
-      if (field != value) {
-        field = value
-        pendingScannerRebuild = true
-      }
-    }
 
   @Volatile
   var highContrastMode: Boolean = false
@@ -46,54 +41,44 @@ class BarcodeAnalyzer(
   @Volatile
   var isPaused: Boolean = false
 
-  @Volatile
-  private var pendingScannerRebuild: Boolean = false
+  // Reuse a single BarcodeScanner instance per mode so switching 1D-FAST <-> 1D+2D avoids re-init churn
+  private var oneDFastScanner: BarcodeScanner? = null
+  private var oneDAnd2DScanner: BarcodeScanner? = null
 
-  private var activeScannerMode: BarcodeFormatMode = BarcodeFormatMode.ONE_D_AND_2D
-  private var scanner: BarcodeScanner = buildScanner(activeScannerMode)
-
-  private var lastFrameTimestampNs: Long = 0L
+  private var lastAnalyzedTimestampNs: Long = 0L
   private var smoothedFps: Float = 0f
   private var lastTelemetryPublishMs: Long = 0L
-  private var lastDecodeLatencyMs: Long = 0L
   private var lastKnownTorchState: Boolean? = null
 
   fun resetAutoFlash() {
     autoFlashController.reset()
+    frameThrottle.reset()
     lastKnownTorchState = null
   }
 
   fun close() {
-    runCatching { scanner.close() }
+    runCatching { oneDFastScanner?.close() }
+    runCatching { oneDAnd2DScanner?.close() }
+    oneDFastScanner = null
+    oneDAnd2DScanner = null
   }
 
   override fun analyze(imageProxy: ImageProxy) {
-    if (isPaused) {
+    val nowMs = SystemClock.elapsedRealtime()
+    if (isPaused || !frameThrottle.shouldAnalyze(nowMs)) {
       imageProxy.close()
       return
     }
 
-    if (pendingScannerRebuild) {
-      pendingScannerRebuild = false
-      val targetMode = formatMode
-      if (targetMode != activeScannerMode) {
-        runCatching { scanner.close() }
-        scanner = buildScanner(targetMode)
-        activeScannerMode = targetMode
-      }
-    }
-
     val startNs = System.nanoTime()
-    val nowMs = SystemClock.elapsedRealtime()
-
-    if (lastFrameTimestampNs > 0L) {
-      val deltaSec = (startNs - lastFrameTimestampNs) / 1_000_000_000f
+    if (lastAnalyzedTimestampNs > 0L) {
+      val deltaSec = (startNs - lastAnalyzedTimestampNs) / 1_000_000_000f
       if (deltaSec > 0.001f) {
-        val instantFps = (1f / deltaSec).coerceIn(0f, 120f)
-        smoothedFps = if (smoothedFps == 0f) instantFps else 0.25f * instantFps + 0.75f * smoothedFps
+        val instantFps = (1f / deltaSec).coerceIn(0f, 30f)
+        smoothedFps = if (smoothedFps == 0f) instantFps else 0.30f * instantFps + 0.70f * smoothedFps
       }
     }
-    lastFrameTimestampNs = startNs
+    lastAnalyzedTimestampNs = startNs
 
     val yPlane = imageProxy.planes.firstOrNull()
     if (yPlane == null) {
@@ -101,8 +86,10 @@ class BarcodeAnalyzer(
       return
     }
 
+    val currentMode = formatMode
+    val activeScanner = getOrCreateScanner(currentMode)
     val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-    val displayRoi = when (activeScannerMode) {
+    val displayRoi = when (currentMode) {
       BarcodeFormatMode.ONE_D_FAST -> NormalizedRect.ONE_D_FAST_ROI
       BarcodeFormatMode.ONE_D_AND_2D -> NormalizedRect.ONE_D_2D_ROI
     }
@@ -161,11 +148,9 @@ class BarcodeAnalyzer(
       processed.height / 2.0
     }
 
-    scanner.process(inputImage)
+    activeScanner.process(inputImage)
       .addOnSuccessListener { barcodes ->
         val decodeLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-        lastDecodeLatencyMs = decodeLatencyMs
-
         val bestBarcode = selectCenterMostBarcode(barcodes, orientedCenterX, orientedCenterY)
         val rawValue = bestBarcode?.rawValue?.takeIf { it.isNotBlank() }
         if (bestBarcode != null && rawValue != null) {
@@ -180,9 +165,6 @@ class BarcodeAnalyzer(
       }
       .addOnCompleteListener {
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-        if (lastDecodeLatencyMs == 0L) {
-          lastDecodeLatencyMs = elapsedMs
-        }
         val publishNow = SystemClock.elapsedRealtime()
         if (publishNow - lastTelemetryPublishMs >= 160L) {
           lastTelemetryPublishMs = publishNow
@@ -197,6 +179,11 @@ class BarcodeAnalyzer(
         }
         imageProxy.close()
       }
+  }
+
+  private fun getOrCreateScanner(mode: BarcodeFormatMode): BarcodeScanner = when (mode) {
+    BarcodeFormatMode.ONE_D_FAST -> oneDFastScanner ?: buildScanner(mode).also { oneDFastScanner = it }
+    BarcodeFormatMode.ONE_D_AND_2D -> oneDAnd2DScanner ?: buildScanner(mode).also { oneDAnd2DScanner = it }
   }
 
   private fun selectCenterMostBarcode(
@@ -217,6 +204,7 @@ class BarcodeAnalyzer(
 
   private fun buildScanner(mode: BarcodeFormatMode): BarcodeScanner {
     val options = when (mode) {
+      // Strictly pruned to core 1D retail formats for maximum speed & thermal efficiency
       BarcodeFormatMode.ONE_D_FAST -> BarcodeScannerOptions.Builder()
         .setBarcodeFormats(
           Barcode.FORMAT_EAN_13,
@@ -225,9 +213,7 @@ class BarcodeAnalyzer(
           Barcode.FORMAT_UPC_E,
           Barcode.FORMAT_CODE_128,
           Barcode.FORMAT_CODE_39,
-          Barcode.FORMAT_CODE_93,
           Barcode.FORMAT_ITF,
-          Barcode.FORMAT_CODABAR,
         )
         .build()
 

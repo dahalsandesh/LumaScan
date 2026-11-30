@@ -68,11 +68,23 @@ class YPlaneProcessor {
     val db = displayRoi.bottom.coerceIn(dt, 1f)
 
     val normRotation = ((rotationDegrees % 360) + 360) % 360
-    val (bl, bt, br, bb) = when (normRotation) {
-      90 -> floatArrayOf(dt, 1f - dr, db, 1f - dl)
-      180 -> floatArrayOf(1f - dr, 1f - db, 1f - dl, 1f - dt)
-      270 -> floatArrayOf(1f - db, dl, 1f - dt, dr)
-      else -> floatArrayOf(dl, dt, dr, db)
+    val bl: Float
+    val bt: Float
+    val br: Float
+    val bb: Float
+    when (normRotation) {
+      90 -> {
+        bl = dt; bt = 1f - dr; br = db; bb = 1f - dl
+      }
+      180 -> {
+        bl = 1f - dr; bt = 1f - db; br = 1f - dl; bb = 1f - dt
+      }
+      270 -> {
+        bl = 1f - db; bt = dl; br = 1f - dt; bb = dr
+      }
+      else -> {
+        bl = dl; bt = dt; br = dr; bb = db
+      }
     }
 
     val rawLeft = (bl * frameWidth).roundToInt().coerceIn(0, frameWidth - 32) and 1.inv()
