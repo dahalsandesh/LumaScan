@@ -5,10 +5,17 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.common.InputImage
+import com.lumascan.scanner.data.ProductLookupRepository
 import com.lumascan.scanner.data.ScanHistoryRepository
 import com.lumascan.scanner.data.ScanHistorySerializer
 import com.lumascan.scanner.data.ScannerPreferencesRepository
+import com.lumascan.scanner.engine.BarcodeAnalyzer
 import com.lumascan.scanner.engine.DetectedBarcode
+import com.lumascan.scanner.engine.PairingQrParser
 import com.lumascan.scanner.engine.ScanDeduplicator
 import com.lumascan.scanner.feedback.ScanFeedbackManager
 import com.lumascan.scanner.model.AggregatedScanItem
@@ -16,29 +23,61 @@ import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.FocusRingState
+import com.lumascan.scanner.model.ProductInfo
+import com.lumascan.scanner.model.ProductLookupState
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.model.ScannerPreferences
 import com.lumascan.scanner.model.TelemetryState
 import com.lumascan.scanner.model.WebhookDeliveryState
 import com.lumascan.scanner.network.ScanWebhookClient
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
   private val preferencesRepository = ScannerPreferencesRepository(application)
   private val historyRepository = ScanHistoryRepository(application)
+  private val productLookupRepository = ProductLookupRepository(application)
   private val feedbackManager = ScanFeedbackManager(application)
   private val webhookClient = ScanWebhookClient()
   private val deduplicator = ScanDeduplicator()
+
+  private val galleryScanner by lazy {
+    BarcodeScanning.getClient(
+      BarcodeScannerOptions.Builder()
+        .setBarcodeFormats(
+          Barcode.FORMAT_EAN_13,
+          Barcode.FORMAT_EAN_8,
+          Barcode.FORMAT_UPC_A,
+          Barcode.FORMAT_UPC_E,
+          Barcode.FORMAT_CODE_128,
+          Barcode.FORMAT_CODE_39,
+          Barcode.FORMAT_CODE_93,
+          Barcode.FORMAT_ITF,
+          Barcode.FORMAT_CODABAR,
+          Barcode.FORMAT_QR_CODE,
+          Barcode.FORMAT_DATA_MATRIX,
+          Barcode.FORMAT_PDF417,
+          Barcode.FORMAT_AZTEC,
+        )
+        .build(),
+    )
+  }
 
   private val _isInitialReady = MutableStateFlow(false)
   val isInitialReady: StateFlow<Boolean> = _isInitialReady.asStateFlow()
@@ -60,6 +99,13 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       initialValue = emptyList(),
     )
 
+  val cachedProducts: StateFlow<Map<String, ProductInfo>> = productLookupRepository.cachedProductsMap
+    .stateIn(
+      scope = viewModelScope,
+      started = SharingStarted.Eagerly,
+      initialValue = emptyMap(),
+    )
+
   private val _telemetry = MutableStateFlow(TelemetryState())
   val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
 
@@ -72,25 +118,42 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   private val _latestScan = MutableStateFlow<ScanRecord?>(null)
   val latestScan: StateFlow<ScanRecord?> = _latestScan.asStateFlow()
 
+  private val _productLookupState = MutableStateFlow<ProductLookupState?>(null)
+  val productLookupState: StateFlow<ProductLookupState?> = _productLookupState.asStateFlow()
+
   private val _scanPulseTimestampMs = MutableStateFlow(0L)
   val scanPulseTimestampMs: StateFlow<Long> = _scanPulseTimestampMs.asStateFlow()
 
   private val _isHoldLocked = MutableStateFlow(false)
   val isHoldLocked: StateFlow<Boolean> = _isHoldLocked.asStateFlow()
 
+  private val _isIdlePaused = MutableStateFlow(false)
+  val isIdlePaused: StateFlow<Boolean> = _isIdlePaused.asStateFlow()
+
+  private val _isPairingQrMode = MutableStateFlow(false)
+  val isPairingQrMode: StateFlow<Boolean> = _isPairingQrMode.asStateFlow()
+
   private val _focusRing = MutableStateFlow<FocusRingState?>(null)
   val focusRing: StateFlow<FocusRingState?> = _focusRing.asStateFlow()
+
+  private val _focusTriggerNonce = MutableStateFlow(0L)
+  val focusTriggerNonce: StateFlow<Long> = _focusTriggerNonce.asStateFlow()
 
   private val _isTorchCurrentlyActive = MutableStateFlow(false)
   val isTorchCurrentlyActive: StateFlow<Boolean> = _isTorchCurrentlyActive.asStateFlow()
 
+  private val _uiMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+  val uiMessages: SharedFlow<String> = _uiMessages.asSharedFlow()
+
   val webhookState: StateFlow<WebhookDeliveryState> = webhookClient.deliveryState
 
   private var autoDismissPillJob: Job? = null
+  private var lookupJob: Job? = null
+  private var lastActivityElapsedMs: Long = SystemClock.elapsedRealtime()
+  private var anySheetOpen: Boolean = false
 
   init {
     viewModelScope.launch {
-      // Load persisted preferences and scan history once before dismissing native splash
       val initialPrefs = preferencesRepository.preferencesFlow.first()
       _desiredZoomRatio.value = initialPrefs.defaultZoomRatio
       deduplicator.updateCooldown(initialPrefs.duplicateCooldownMs)
@@ -101,12 +164,88 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       preferences.collect { prefs ->
         deduplicator.updateCooldown(prefs.duplicateCooldownMs)
+        if (prefs.alwaysOnMode && _isIdlePaused.value) {
+          _isIdlePaused.value = false
+        }
+      }
+    }
+
+    // Auto-idle standby watcher (turns off torch + pauses camera after configurable idle timeout)
+    viewModelScope.launch {
+      while (true) {
+        delay(1_000L)
+        val prefs = preferences.value
+        if (!prefs.alwaysOnMode &&
+          !_isIdlePaused.value &&
+          !_isHoldLocked.value &&
+          !anySheetOpen &&
+          !_isPairingQrMode.value
+        ) {
+          val idleMs = SystemClock.elapsedRealtime() - lastActivityElapsedMs
+          if (idleMs >= prefs.idleTimeoutSeconds * 1_000L) {
+            _isIdlePaused.value = true
+          }
+        }
       }
     }
   }
 
+  fun notifyUserActivity() {
+    lastActivityElapsedMs = SystemClock.elapsedRealtime()
+    if (_isIdlePaused.value) {
+      _isIdlePaused.value = false
+    }
+  }
+
+  fun resumeFromIdle() {
+    lastActivityElapsedMs = SystemClock.elapsedRealtime()
+    _isIdlePaused.value = false
+    _focusTriggerNonce.value += 1L
+  }
+
+  fun setSheetOpen(open: Boolean) {
+    anySheetOpen = open
+    if (!open) {
+      lastActivityElapsedMs = SystemClock.elapsedRealtime()
+    }
+  }
+
+  fun onVolumeTriggerPressed() {
+    notifyUserActivity()
+    if (_isHoldLocked.value) {
+      resumeFromHold()
+      return
+    }
+    deduplicator.reset()
+    _focusTriggerNonce.value += 1L
+  }
+
+  fun startPairingQrScan() {
+    notifyUserActivity()
+    _isPairingQrMode.value = true
+    _isHoldLocked.value = false
+    deduplicator.reset()
+  }
+
+  fun cancelPairingQrScan() {
+    _isPairingQrMode.value = false
+  }
+
   fun onBarcodeDetected(detected: DetectedBarcode) {
     val prefs = preferences.value
+    if (_isIdlePaused.value) return
+
+    if (_isPairingQrMode.value) {
+      val parsedUrl = PairingQrParser.parseEndpoint(detected.code)
+      if (parsedUrl != null) {
+        feedbackManager.triggerScanFeedback(beep = prefs.beepEnabled, vibrate = prefs.vibrateEnabled)
+        _isPairingQrMode.value = false
+        updateWebhookConfig(enabled = true, url = parsedUrl)
+        _uiMessages.tryEmit("Paired desktop endpoint: $parsedUrl")
+      }
+      return
+    }
+
     if (_isHoldLocked.value) return
 
     val nowElapsed = SystemClock.elapsedRealtime()
@@ -114,7 +253,51 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       return
     }
 
-    // Fire audio/haptic immediately on detection for zero-latency hardware feel
+    lastActivityElapsedMs = nowElapsed
+    acceptBarcodeInternal(detected, prefs)
+  }
+
+  fun scanFromImageUri(uri: Uri) {
+    notifyUserActivity()
+    viewModelScope.launch {
+      val startMs = SystemClock.elapsedRealtime()
+      val detected = withContext(Dispatchers.IO) {
+        runCatching {
+          val image = InputImage.fromFilePath(getApplication(), uri)
+          val barcodes = awaitMlKitBarcodes(image)
+          val first = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() } ?: return@withContext null
+          val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+          DetectedBarcode(
+            code = first.rawValue!!,
+            format = BarcodeAnalyzer.formatLabel(first.format),
+            decodeLatencyMs = elapsed,
+          )
+        }.getOrNull()
+      }
+
+      if (detected == null) {
+        _uiMessages.tryEmit("No barcode or QR code found in selected image")
+        return@launch
+      }
+
+      if (_isPairingQrMode.value) {
+        val parsed = PairingQrParser.parseEndpoint(detected.code)
+        if (parsed != null) {
+          val prefs = preferences.value
+          feedbackManager.triggerScanFeedback(beep = prefs.beepEnabled, vibrate = prefs.vibrateEnabled)
+          _isPairingQrMode.value = false
+          updateWebhookConfig(enabled = true, url = parsed)
+          _uiMessages.tryEmit("Paired desktop endpoint: $parsed")
+          return@launch
+        }
+      }
+
+      deduplicator.reset()
+      acceptBarcodeInternal(detected, preferences.value)
+    }
+  }
+
+  private fun acceptBarcodeInternal(detected: DetectedBarcode, prefs: ScannerPreferences) {
     feedbackManager.triggerScanFeedback(
       beep = prefs.beepEnabled,
       vibrate = prefs.vibrateEnabled,
@@ -126,6 +309,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     if (prefs.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD) {
       _isHoldLocked.value = true
     }
+
+    // Trigger 0ms GS1 origin + Room cache + optional online API lookup
+    triggerProductLookup(detected.code, detected.format, prefs.offlineLookupOnly)
 
     viewModelScope.launch {
       val saved = historyRepository.addScan(
@@ -147,18 +333,119 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       autoDismissPillJob?.cancel()
       if (prefs.scanCaptureMode == ScanCaptureMode.CONTINUOUS) {
         autoDismissPillJob = viewModelScope.launch {
-          delay(3_800L)
-          if (_latestScan.value?.id == saved.id && !_isHoldLocked.value) {
+          delay(5_500L)
+          if (_latestScan.value?.id == saved.id && !_isHoldLocked.value && !anySheetOpen) {
             _latestScan.value = null
+            _productLookupState.value = null
           }
         }
       }
     }
   }
 
+  private fun triggerProductLookup(barcode: String, format: String, offlineOnly: Boolean) {
+    lookupJob?.cancel()
+    val gs1Origin = productLookupRepository.decodeOriginImmediate(barcode, format)
+    val eligible = ProductLookupRepository.isRetailLookupEligible(barcode, format)
+
+    lookupJob = viewModelScope.launch {
+      val cacheStartMs = SystemClock.elapsedRealtime()
+      val cached = productLookupRepository.getCachedProduct(barcode)
+      if (cached != null) {
+        val cacheMs = (SystemClock.elapsedRealtime() - cacheStartMs).coerceAtLeast(1L)
+        _productLookupState.value = ProductLookupState(
+          barcode = barcode,
+          gs1Origin = gs1Origin,
+          product = cached,
+          isLoading = false,
+          resolutionTimeMs = cacheMs,
+          fromCache = true,
+        )
+        _telemetry.value = _telemetry.value.copy(
+          lastLookupResolutionMs = cacheMs,
+          lastLookupSource = "Cache (${cached.source})",
+        )
+        return@launch
+      }
+
+      _productLookupState.value = ProductLookupState(
+        barcode = barcode,
+        gs1Origin = gs1Origin,
+        product = null,
+        isLoading = !offlineOnly && eligible,
+        resolutionTimeMs = 0L,
+        fromCache = false,
+      )
+
+      if (offlineOnly || !eligible) {
+        _telemetry.value = _telemetry.value.copy(
+          lastLookupResolutionMs = 0L,
+          lastLookupSource = if (gs1Origin != null) "GS1 Offline" else "Offline",
+        )
+        return@launch
+      }
+
+      val result = productLookupRepository.lookupOnlineFallback(barcode, format, gs1Origin)
+      if (_latestScan.value?.code == barcode || _productLookupState.value?.barcode == barcode) {
+        _productLookupState.value = result
+        _telemetry.value = _telemetry.value.copy(
+          lastLookupResolutionMs = result.resolutionTimeMs,
+          lastLookupSource = result.product?.source ?: "No API match",
+        )
+      }
+    }
+  }
+
+  fun saveCustomProduct(
+    barcode: String,
+    name: String,
+    brand: String,
+    category: String,
+    quantity: String,
+    noteOrPrice: String,
+  ) {
+    viewModelScope.launch {
+      val currentOrigin = _productLookupState.value?.takeIf { it.barcode == barcode }?.gs1Origin
+      val originLabel = currentOrigin?.let { "${it.flagEmoji} ${it.countryName}" }.orEmpty()
+      val saved = productLookupRepository.saveCustomProduct(
+        barcode = barcode,
+        name = name,
+        brand = brand,
+        category = category,
+        quantity = quantity,
+        customNoteOrPrice = noteOrPrice,
+        originCountry = originLabel,
+      )
+      if (_productLookupState.value?.barcode == barcode || _latestScan.value?.code == barcode) {
+        _productLookupState.value = ProductLookupState(
+          barcode = barcode,
+          gs1Origin = currentOrigin,
+          product = saved,
+          isLoading = false,
+          resolutionTimeMs = 1L,
+          fromCache = true,
+        )
+      }
+      _uiMessages.tryEmit("Saved \"$name\" offline")
+    }
+  }
+
+  private suspend fun awaitMlKitBarcodes(image: InputImage): List<Barcode> =
+    suspendCancellableCoroutine { cont ->
+      galleryScanner.process(image)
+        .addOnSuccessListener { list ->
+          if (cont.isActive) cont.resume(list)
+        }
+        .addOnFailureListener {
+          if (cont.isActive) cont.resume(emptyList())
+        }
+    }
+
   fun resumeFromHold() {
+    notifyUserActivity()
     _isHoldLocked.value = false
     _latestScan.value = null
+    _productLookupState.value = null
     deduplicator.reset()
   }
 
@@ -167,11 +454,15 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       resumeFromHold()
     } else {
       _latestScan.value = null
+      _productLookupState.value = null
     }
   }
 
   fun updateTelemetry(next: TelemetryState) {
-    _telemetry.value = next
+    _telemetry.value = next.copy(
+      lastLookupResolutionMs = _telemetry.value.lastLookupResolutionMs,
+      lastLookupSource = _telemetry.value.lastLookupSource,
+    )
   }
 
   fun updateTorchActive(active: Boolean) {
@@ -187,12 +478,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun updateZoomRatio(zoomRatio: Float) {
+    notifyUserActivity()
     val caps = _cameraCapabilities.value
     val clamped = zoomRatio.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)
     _desiredZoomRatio.value = clamped
   }
 
   fun triggerFocusRing(x: Float, y: Float) {
+    notifyUserActivity()
     val timestamp = SystemClock.elapsedRealtime()
     _focusRing.value = FocusRingState(x = x, y = y, timestampMs = timestamp)
     viewModelScope.launch {
@@ -204,6 +497,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun cycleFlashMode() {
+    notifyUserActivity()
     val next = when (preferences.value.flashMode) {
       FlashMode.AUTO -> FlashMode.ON
       FlashMode.ON -> FlashMode.OFF
@@ -213,6 +507,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun toggleHighContrastMode() {
+    notifyUserActivity()
     updatePrefs { it.copy(highContrastMode = !it.highContrastMode) }
   }
 
@@ -221,10 +516,12 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun toggleAntiGlareAutoEv() {
+    notifyUserActivity()
     updatePrefs { it.copy(antiGlareAutoEv = !it.antiGlareAutoEv) }
   }
 
   fun setActiveEvSteps(steps: Int) {
+    notifyUserActivity()
     val caps = _cameraCapabilities.value
     val clamped = steps.coerceIn(caps.evMinIndex, caps.evMaxIndex)
     val prefs = preferences.value
@@ -236,14 +533,17 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun toggleBeep() {
+    notifyUserActivity()
     updatePrefs { it.copy(beepEnabled = !it.beepEnabled) }
   }
 
   fun toggleVibrate() {
+    notifyUserActivity()
     updatePrefs { it.copy(vibrateEnabled = !it.vibrateEnabled) }
   }
 
   fun toggleBarcodeFormatMode() {
+    notifyUserActivity()
     val next = when (preferences.value.barcodeFormatMode) {
       BarcodeFormatMode.ONE_D_AND_2D -> BarcodeFormatMode.ONE_D_FAST
       BarcodeFormatMode.ONE_D_FAST -> BarcodeFormatMode.ONE_D_AND_2D
@@ -252,6 +552,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   fun toggleScanCaptureMode() {
+    notifyUserActivity()
     val next = when (preferences.value.scanCaptureMode) {
       ScanCaptureMode.CONTINUOUS -> ScanCaptureMode.SINGLE_HOLD
       ScanCaptureMode.SINGLE_HOLD -> ScanCaptureMode.CONTINUOUS
@@ -268,6 +569,28 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
   fun setDuplicateCooldownMs(cooldownMs: Long) {
     updatePrefs { it.copy(duplicateCooldownMs = cooldownMs) }
+  }
+
+  fun setIdleTimeoutSeconds(seconds: Int) {
+    updatePrefs { it.copy(idleTimeoutSeconds = seconds) }
+    lastActivityElapsedMs = SystemClock.elapsedRealtime()
+  }
+
+  fun setAlwaysOnMode(alwaysOn: Boolean) {
+    updatePrefs { it.copy(alwaysOnMode = alwaysOn) }
+    if (alwaysOn) _isIdlePaused.value = false
+  }
+
+  fun setOfflineLookupOnly(offlineOnly: Boolean) {
+    updatePrefs { it.copy(offlineLookupOnly = offlineOnly) }
+  }
+
+  fun setVolumeButtonTrigger(enabled: Boolean) {
+    updatePrefs { it.copy(volumeButtonTrigger = enabled) }
+  }
+
+  fun setShowTelemetryOverlay(show: Boolean) {
+    updatePrefs { it.copy(showTelemetryOverlay = show) }
   }
 
   fun updateWebhookConfig(enabled: Boolean, url: String) {
@@ -309,10 +632,15 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       historyRepository.clearAll()
       _latestScan.value = null
+      _productLookupState.value = null
     }
   }
 
-  suspend fun exportCsvUri(grouped: Boolean): Uri? = historyRepository.exportCsvUri(grouped)
+  suspend fun exportCsvUri(grouped: Boolean): Uri? =
+    historyRepository.exportCsvUri(grouped, cachedProducts.value)
+
+  suspend fun exportJsonUri(grouped: Boolean): Uri? =
+    historyRepository.exportJsonUri(grouped, cachedProducts.value)
 
   fun effectiveEvSteps(): Int {
     val prefs = preferences.value
@@ -333,6 +661,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   override fun onCleared() {
+    runCatching { galleryScanner.close() }
     feedbackManager.release()
     webhookClient.shutdown()
     super.onCleared()

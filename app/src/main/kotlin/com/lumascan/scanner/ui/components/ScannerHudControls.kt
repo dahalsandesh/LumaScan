@@ -10,12 +10,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -33,13 +35,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PauseCircle
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -53,7 +58,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -69,12 +76,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
 import com.lumascan.scanner.model.FlashMode
+import com.lumascan.scanner.model.ProductLookupState
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.model.ScannerPreferences
@@ -103,139 +112,213 @@ fun TopScannerHud(
   currentZoomRatio: Float,
   isTorchActive: Boolean,
   isHoldLocked: Boolean,
+  isPairingQrMode: Boolean,
   historyCount: Int,
+  onPickFromGallery: () -> Unit,
   onOpenHistory: () -> Unit,
   onOpenSettings: () -> Unit,
+  onCancelPairing: () -> Unit,
 ) {
-  Row(
+  Column(
     modifier = modifier
       .fillMaxWidth()
       .statusBarsPadding()
       .padding(horizontal = 12.dp, vertical = 10.dp),
-    horizontalArrangement = Arrangement.SpaceBetween,
-    verticalAlignment = Alignment.Top,
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      // Brand + Mode badge
-      Surface(
-        color = Color(0xCC12161D),
-        shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.Top,
+    ) {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Surface(
+          color = Color(0xCC12161D),
+          shape = RoundedCornerShape(999.dp),
+          border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
         ) {
-          Box(
-            modifier = Modifier
-              .size(8.dp)
-              .clip(CircleShape)
-              .background(if (isHoldLocked) AmberPulse else EmeraldLaser),
-          )
-          Text(
-            text = "LumaScan",
-            style = MaterialTheme.typography.labelMedium,
-            color = TextPrimary,
-            fontWeight = FontWeight.Bold,
-          )
-          Text(
-            text = if (isHoldLocked) "HOLD" else preferences.barcodeFormatMode.shortLabel,
-            style = MonoCodeStyle.copy(fontSize = 11.sp),
-            color = if (isHoldLocked) AmberPulse else EmeraldLaser,
-          )
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(
+                  when {
+                    isPairingQrMode -> CyanInfo
+                    isHoldLocked -> AmberPulse
+                    else -> EmeraldLaser
+                  },
+                ),
+            )
+            Text(
+              text = "LumaScan",
+              style = MaterialTheme.typography.labelMedium,
+              color = TextPrimary,
+              fontWeight = FontWeight.Bold,
+            )
+            Text(
+              text = when {
+                isPairingQrMode -> "PAIR QR"
+                isHoldLocked -> "HOLD"
+                else -> preferences.barcodeFormatMode.shortLabel
+              },
+              style = MonoCodeStyle.copy(fontSize = 11.sp),
+              color = when {
+                isPairingQrMode -> CyanInfo
+                isHoldLocked -> AmberPulse
+                else -> EmeraldLaser
+              },
+            )
+          }
         }
-      }
 
-      // Live Telemetry + Optical State Chips
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        StatusMicroBadge(
-          text = buildString {
-            if (telemetry.decodeLatencyMs > 0L) {
-              append("${telemetry.decodeLatencyMs} ms")
-            } else {
-              append("-- ms")
-            }
-            if (telemetry.fps > 0f) {
-              append(" · ${telemetry.fps.toInt()} fps")
-            }
-          },
-          accentColor = TextSecondary,
-        )
-
-        StatusMicroBadge(
-          text = String.format(Locale.US, "%.1fx", currentZoomRatio),
-          accentColor = CyanInfo,
-        )
-
-        if (isTorchActive) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
           StatusMicroBadge(
-            text = if (preferences.flashMode == FlashMode.AUTO) "AUTO LED" else "LED ON",
-            accentColor = AmberPulse,
-            containerColor = AmberDim.copy(alpha = 0.85f),
-          )
-        }
-
-        if (preferences.highContrastMode) {
-          StatusMicroBadge(
-            text = "HI-CON",
-            accentColor = EmeraldLaser,
-            containerColor = EmeraldDim.copy(alpha = 0.85f),
-          )
-        }
-      }
-    }
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Surface(
-        onClick = onOpenHistory,
-        color = Color(0xCC12161D),
-        shape = CircleShape,
-        border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
-      ) {
-        Box(modifier = Modifier.padding(10.dp)) {
-          BadgedBox(
-            badge = {
-              if (historyCount > 0) {
-                Badge(
-                  containerColor = EmeraldLaser,
-                  contentColor = ObsidianBg,
-                ) {
-                  Text(
-                    text = if (historyCount > 99) "99+" else historyCount.toString(),
-                    style = MonoCodeStyle.copy(fontSize = 10.sp),
-                  )
-                }
+            text = buildString {
+              if (telemetry.decodeLatencyMs > 0L) {
+                append("${telemetry.decodeLatencyMs} ms")
+              } else {
+                append("-- ms")
+              }
+              if (telemetry.fps > 0f) {
+                append(String.format(Locale.US, " · %.1f fps", telemetry.fps))
               }
             },
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.History,
-              contentDescription = "Scan History",
-              tint = TextPrimary,
-              modifier = Modifier.size(22.dp),
+            accentColor = TextSecondary,
+          )
+
+          StatusMicroBadge(
+            text = String.format(Locale.US, "%.1fx", currentZoomRatio),
+            accentColor = CyanInfo,
+          )
+
+          if (isTorchActive) {
+            StatusMicroBadge(
+              text = if (preferences.flashMode == FlashMode.AUTO) "AUTO LED" else "LED ON",
+              accentColor = AmberPulse,
+              containerColor = AmberDim.copy(alpha = 0.85f),
+            )
+          }
+
+          if (preferences.highContrastMode) {
+            StatusMicroBadge(
+              text = "HI-CON",
+              accentColor = EmeraldLaser,
+              containerColor = EmeraldDim.copy(alpha = 0.85f),
             )
           }
         }
       }
 
+      Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        HudRoundIconButton(
+          icon = Icons.Rounded.PhotoLibrary,
+          contentDescription = "Scan from Gallery",
+          onClick = onPickFromGallery,
+        )
+
+        Surface(
+          onClick = onOpenHistory,
+          color = Color(0xCC12161D),
+          shape = CircleShape,
+          border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
+        ) {
+          Box(modifier = Modifier.padding(10.dp)) {
+            BadgedBox(
+              badge = {
+                if (historyCount > 0) {
+                  Badge(
+                    containerColor = EmeraldLaser,
+                    contentColor = ObsidianBg,
+                  ) {
+                    Text(
+                      text = if (historyCount > 99) "99+" else historyCount.toString(),
+                      style = MonoCodeStyle.copy(fontSize = 10.sp),
+                    )
+                  }
+                }
+              },
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.History,
+                contentDescription = "Scan History",
+                tint = TextPrimary,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
+        }
+
+        HudRoundIconButton(
+          icon = Icons.Rounded.Settings,
+          contentDescription = "Scanner Settings",
+          onClick = onOpenSettings,
+        )
+      }
+    }
+
+    if (isPairingQrMode) {
       Surface(
-        onClick = onOpenSettings,
-        color = Color(0xCC12161D),
-        shape = CircleShape,
+        color = Color(0xE60E2C3E),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, CyanInfo),
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = "Point camera at Desktop Pairing QR (lumascan://pair?url=...)",
+            style = MaterialTheme.typography.labelMedium,
+            color = TextPrimary,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(onClick = onCancelPairing, modifier = Modifier.size(28.dp)) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = "Cancel Pairing",
+              tint = CyanInfo,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
+    }
+
+    if (preferences.showTelemetryOverlay) {
+      Surface(
+        color = Color(0xCC0D1117),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
       ) {
-        Box(modifier = Modifier.padding(10.dp)) {
-          Icon(
-            imageVector = Icons.Rounded.Settings,
-            contentDescription = "Scanner Settings",
-            tint = TextPrimary,
-            modifier = Modifier.size(22.dp),
-          )
-        }
+        Text(
+          text = String.format(
+            Locale.US,
+            "DEV TELEMETRY · FPS %.1f (capped <=10) · Y-Luma %.0f/255 · Decode %d ms · Zoom %.1fx%s",
+            telemetry.fps,
+            telemetry.meanLuminance,
+            telemetry.decodeLatencyMs,
+            currentZoomRatio,
+            if (telemetry.lastLookupSource.isNotBlank()) {
+              " · Lookup ${telemetry.lastLookupSource} (${telemetry.lastLookupResolutionMs} ms)"
+            } else {
+              ""
+            },
+          ),
+          style = MonoCodeStyle.copy(fontSize = 10.sp),
+          color = CyanInfo,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
       }
     }
   }
@@ -245,9 +328,11 @@ fun TopScannerHud(
 fun FloatingScanResultCard(
   modifier: Modifier = Modifier,
   scanRecord: ScanRecord?,
+  lookupState: ProductLookupState?,
   isHoldLocked: Boolean,
   onCopy: (ScanRecord) -> Unit,
   onShare: (ScanRecord) -> Unit,
+  onEditProduct: (ScanRecord) -> Unit,
   onResumeHold: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -260,6 +345,9 @@ fun FloatingScanResultCard(
     exit = fadeOut() + slideOutVertically { it / 3 },
   ) {
     if (scanRecord != null) {
+      val activeLookup = lookupState?.takeIf { it.barcode == scanRecord.code }
+      val product = activeLookup?.product
+
       Surface(
         color = Color(0xEB151A22),
         shape = RoundedCornerShape(18.dp),
@@ -280,7 +368,7 @@ fun FloatingScanResultCard(
           ) {
             Row(
               verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               Surface(
                 color = EmeraldDim,
@@ -290,21 +378,30 @@ fun FloatingScanResultCard(
                   text = scanRecord.format,
                   style = MonoCodeStyle.copy(fontSize = 11.sp),
                   color = EmeraldLaser,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                  modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 )
               }
+
+              if (activeLookup?.gs1Origin != null) {
+                Surface(
+                  color = SlateCard,
+                  shape = RoundedCornerShape(6.dp),
+                  border = BorderStroke(1.dp, SlateBorder),
+                ) {
+                  Text(
+                    text = "${activeLookup.gs1Origin.flagEmoji} ${activeLookup.gs1Origin.countryName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                  )
+                }
+              }
+
               if (scanRecord.decodeLatencyMs > 0L) {
                 Text(
-                  text = "${scanRecord.decodeLatencyMs} ms",
+                  text = "${scanRecord.decodeLatencyMs}ms",
                   style = MonoCodeStyle.copy(fontSize = 11.sp),
                   color = TextSecondary,
-                )
-              }
-              if (isHoldLocked) {
-                Text(
-                  text = "HELD",
-                  style = MonoCodeStyle.copy(fontSize = 11.sp),
-                  color = AmberPulse,
                 )
               }
             }
@@ -312,35 +409,35 @@ fun FloatingScanResultCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
               IconButton(
                 onClick = { onCopy(scanRecord) },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(30.dp),
               ) {
                 Icon(
                   imageVector = Icons.Rounded.ContentCopy,
                   contentDescription = "Copy Code",
                   tint = TextPrimary,
-                  modifier = Modifier.size(18.dp),
+                  modifier = Modifier.size(17.dp),
                 )
               }
               IconButton(
                 onClick = { onShare(scanRecord) },
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(30.dp),
               ) {
                 Icon(
                   imageVector = Icons.Rounded.Share,
                   contentDescription = "Share Code",
                   tint = TextPrimary,
-                  modifier = Modifier.size(18.dp),
+                  modifier = Modifier.size(17.dp),
                 )
               }
               IconButton(
                 onClick = onDismiss,
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(30.dp),
               ) {
                 Icon(
                   imageVector = Icons.Rounded.Close,
                   contentDescription = "Dismiss",
                   tint = TextSecondary,
-                  modifier = Modifier.size(18.dp),
+                  modifier = Modifier.size(17.dp),
                 )
               }
             }
@@ -348,11 +445,114 @@ fun FloatingScanResultCard(
 
           Text(
             text = scanRecord.code,
-            style = MonoCodeStyle.copy(fontSize = 18.sp),
+            style = MonoCodeStyle.copy(fontSize = 17.sp),
             color = TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
           )
+
+          if (activeLookup?.isLoading == true) {
+            LinearProgressIndicator(
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .clip(RoundedCornerShape(1.dp)),
+              color = EmeraldLaser,
+              trackColor = SlateCard,
+            )
+          } else if (product != null) {
+            Surface(
+              color = SlateCard.copy(alpha = 0.9f),
+              shape = RoundedCornerShape(12.dp),
+              border = BorderStroke(1.dp, SlateBorder),
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(
+                  modifier = Modifier.weight(1f),
+                  verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                  Text(
+                    text = product.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  val meta = listOfNotNull(
+                    product.brand.takeIf { it.isNotBlank() },
+                    product.quantity.takeIf { it.isNotBlank() },
+                    product.category.takeIf { it.isNotBlank() },
+                  ).joinToString(" · ")
+                  if (meta.isNotBlank()) {
+                    Text(
+                      text = meta,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TextSecondary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    if (product.customNoteOrPrice.isNotBlank()) {
+                      Text(
+                        text = product.customNoteOrPrice,
+                        style = MonoCodeStyle.copy(fontSize = 11.sp),
+                        color = EmeraldLaser,
+                      )
+                    }
+                    Text(
+                      text = "${product.source} · ${activeLookup.resolutionTimeMs}ms",
+                      style = MonoCodeStyle.copy(fontSize = 10.sp),
+                      color = TextMuted,
+                    )
+                  }
+                }
+                IconButton(
+                  onClick = { onEditProduct(scanRecord) },
+                  modifier = Modifier.size(30.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Edit Product",
+                    tint = TextSecondary,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+              }
+            }
+          } else {
+            OutlinedButton(
+              onClick = { onEditProduct(scanRecord) },
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp),
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, SlateBorder),
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = null,
+                tint = EmeraldLaser,
+                modifier = Modifier.size(15.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "Add Product Name",
+                style = MaterialTheme.typography.labelMedium,
+                color = EmeraldLaser,
+              )
+            }
+          }
 
           if (isHoldLocked) {
             Button(
@@ -381,6 +581,69 @@ fun FloatingScanResultCard(
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+fun IdleStandbyOverlay(
+  onResume: () -> Unit,
+) {
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(Color(0xDC0A0C10))
+      .clickable(
+        interactionSource = remember { MutableInteractionSource() },
+        indication = null,
+        onClick = onResume,
+      )
+      .padding(32.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Surface(
+      color = CharcoalSurface,
+      shape = RoundedCornerShape(22.dp),
+      border = BorderStroke(1.dp, SlateBorder),
+    ) {
+      Column(
+        modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Surface(
+          color = EmeraldDim,
+          shape = CircleShape,
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.PowerSettingsNew,
+            contentDescription = null,
+            tint = EmeraldLaser,
+            modifier = Modifier
+              .padding(14.dp)
+              .size(28.dp),
+          )
+        }
+        Text(
+          text = "Scanner Paused",
+          style = MaterialTheme.typography.titleLarge,
+          color = TextPrimary,
+          textAlign = TextAlign.Center,
+        )
+        Text(
+          text = "Tap anywhere to resume",
+          style = MaterialTheme.typography.bodyMedium,
+          color = EmeraldLaser,
+          fontWeight = FontWeight.SemiBold,
+          textAlign = TextAlign.Center,
+        )
+        Text(
+          text = "LED torch & camera analysis paused automatically to conserve battery.",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextSecondary,
+          textAlign = TextAlign.Center,
+        )
       }
     }
   }
@@ -426,7 +689,6 @@ fun BottomControlDeck(
         .padding(top = 12.dp, bottom = 10.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      // Optional expandable Anti-Glare EV compensation drawer
       AnimatedVisibility(visible = evPanelExpanded && capabilities.evSupported) {
         Column(
           modifier = Modifier
@@ -487,7 +749,6 @@ fun BottomControlDeck(
         }
       }
 
-      // Zoom Presets + Smooth Zoom Slider
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -531,7 +792,6 @@ fun BottomControlDeck(
         )
       }
 
-      // Ergonomic One-Thumb Control Deck
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -616,6 +876,29 @@ fun BottomControlDeck(
           onClick = onToggleVibrate,
         )
       }
+    }
+  }
+}
+
+@Composable
+private fun HudRoundIconButton(
+  icon: ImageVector,
+  contentDescription: String,
+  onClick: () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    color = Color(0xCC12161D),
+    shape = CircleShape,
+    border = BorderStroke(1.dp, SlateBorder.copy(alpha = 0.8f)),
+  ) {
+    Box(modifier = Modifier.padding(10.dp)) {
+      Icon(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        tint = TextPrimary,
+        modifier = Modifier.size(20.dp),
+      )
     }
   }
 }

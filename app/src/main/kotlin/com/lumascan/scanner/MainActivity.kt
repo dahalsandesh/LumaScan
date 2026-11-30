@@ -10,12 +10,14 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,20 +44,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lumascan.scanner.model.BarcodeFormatMode
+import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.ui.ScannerViewModel
 import com.lumascan.scanner.ui.components.BottomControlDeck
 import com.lumascan.scanner.ui.components.CameraScannerViewport
 import com.lumascan.scanner.ui.components.FloatingScanResultCard
+import com.lumascan.scanner.ui.components.IdleStandbyOverlay
 import com.lumascan.scanner.ui.components.ReticleOverlay
 import com.lumascan.scanner.ui.components.TopScannerHud
 import com.lumascan.scanner.ui.screens.CameraPermissionScreen
 import com.lumascan.scanner.ui.screens.HistoryBottomSheet
+import com.lumascan.scanner.ui.screens.ProductEditorBottomSheet
 import com.lumascan.scanner.ui.screens.SettingsBottomSheet
 import com.lumascan.scanner.ui.theme.LumaScanTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   private val viewModel: ScannerViewModel by viewModels()
+
+  private var volumeTriggerEligible: Boolean = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     val splashScreen = installSplashScreen()
@@ -73,9 +82,22 @@ class MainActivity : ComponentActivity() {
         LumaScanRoot(
           activity = this,
           viewModel = viewModel,
+          onVolumeTriggerEligibilityChanged = { eligible -> volumeTriggerEligible = eligible },
         )
       }
     }
+  }
+
+  override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    if (volumeTriggerEligible &&
+      (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+    ) {
+      if (event?.repeatCount == 0) {
+        viewModel.onVolumeTriggerPressed()
+      }
+      return true
+    }
+    return super.onKeyDown(keyCode, event)
   }
 }
 
@@ -83,6 +105,7 @@ class MainActivity : ComponentActivity() {
 private fun LumaScanRoot(
   activity: ComponentActivity,
   viewModel: ScannerViewModel,
+  onVolumeTriggerEligibilityChanged: (Boolean) -> Unit,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -112,6 +135,14 @@ private fun LumaScanRoot(
     }
   }
 
+  val galleryPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia(),
+  ) { uri ->
+    if (uri != null) {
+      viewModel.scanFromImageUri(uri)
+    }
+  }
+
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
@@ -120,6 +151,7 @@ private fun LumaScanRoot(
         hasCameraPermission = granted
         if (granted) {
           permanentlyDenied = false
+          viewModel.notifyUserActivity()
         }
       }
     }
@@ -127,7 +159,14 @@ private fun LumaScanRoot(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
+  LaunchedEffect(Unit) {
+    viewModel.uiMessages.collect { message ->
+      Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+  }
+
   if (!hasCameraPermission) {
+    onVolumeTriggerEligibilityChanged(false)
     CameraPermissionScreen(
       permanentlyDenied = permanentlyDenied && permissionRequestedOnce,
       onRequestPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
@@ -147,18 +186,35 @@ private fun LumaScanRoot(
   val capabilities by viewModel.cameraCapabilities.collectAsStateWithLifecycle()
   val desiredZoomRatio by viewModel.desiredZoomRatio.collectAsStateWithLifecycle()
   val latestScan by viewModel.latestScan.collectAsStateWithLifecycle()
+  val lookupState by viewModel.productLookupState.collectAsStateWithLifecycle()
   val pulseMs by viewModel.scanPulseTimestampMs.collectAsStateWithLifecycle()
   val isHoldLocked by viewModel.isHoldLocked.collectAsStateWithLifecycle()
+  val isIdlePaused by viewModel.isIdlePaused.collectAsStateWithLifecycle()
+  val isPairingQrMode by viewModel.isPairingQrMode.collectAsStateWithLifecycle()
   val focusRing by viewModel.focusRing.collectAsStateWithLifecycle()
+  val focusTriggerNonce by viewModel.focusTriggerNonce.collectAsStateWithLifecycle()
   val isTorchActive by viewModel.isTorchCurrentlyActive.collectAsStateWithLifecycle()
   val historyRecords by viewModel.historyRecords.collectAsStateWithLifecycle()
   val aggregatedHistory by viewModel.aggregatedHistory.collectAsStateWithLifecycle()
+  val cachedProducts by viewModel.cachedProducts.collectAsStateWithLifecycle()
   val webhookState by viewModel.webhookState.collectAsStateWithLifecycle()
 
   var showHistorySheet by remember { mutableStateOf(false) }
   var showSettingsSheet by remember { mutableStateOf(false) }
+  var editingScanRecord by remember { mutableStateOf<ScanRecord?>(null) }
+
+  val anySheetOpen = showHistorySheet || showSettingsSheet || editingScanRecord != null
+  LaunchedEffect(anySheetOpen) {
+    viewModel.setSheetOpen(anySheetOpen)
+  }
+
+  LaunchedEffect(preferences.volumeButtonTrigger, hasCameraPermission, anySheetOpen) {
+    onVolumeTriggerEligibilityChanged(preferences.volumeButtonTrigger && hasCameraPermission && !anySheetOpen)
+  }
 
   val activeEvSteps = viewModel.effectiveEvSteps()
+  val activeFormatMode = if (isPairingQrMode) BarcodeFormatMode.ONE_D_AND_2D else preferences.barcodeFormatMode
+  val isAnalysisPaused = isHoldLocked || isIdlePaused || anySheetOpen
 
   Box(modifier = Modifier.fillMaxSize()) {
     CameraScannerViewport(
@@ -167,8 +223,9 @@ private fun LumaScanRoot(
       flashMode = preferences.flashMode,
       highContrastMode = preferences.highContrastMode,
       monochromePreviewInHighContrast = preferences.monochromePreviewInHighContrast,
-      barcodeFormatMode = preferences.barcodeFormatMode,
-      isHoldLocked = isHoldLocked || showHistorySheet || showSettingsSheet,
+      barcodeFormatMode = activeFormatMode,
+      isAnalysisPaused = isAnalysisPaused,
+      focusTriggerNonce = focusTriggerNonce,
       desiredEvIndex = activeEvSteps,
       onZoomRatioChanged = viewModel::updateZoomRatio,
       onCapabilitiesResolved = viewModel::updateCameraCapabilities,
@@ -180,8 +237,8 @@ private fun LumaScanRoot(
 
     ReticleOverlay(
       modifier = Modifier.fillMaxSize(),
-      formatMode = preferences.barcodeFormatMode,
-      isHoldLocked = isHoldLocked,
+      formatMode = activeFormatMode,
+      isHoldLocked = isHoldLocked || isIdlePaused,
       scanPulseTimestampMs = pulseMs,
       focusRing = focusRing,
     )
@@ -193,9 +250,17 @@ private fun LumaScanRoot(
       currentZoomRatio = desiredZoomRatio,
       isTorchActive = isTorchActive,
       isHoldLocked = isHoldLocked,
+      isPairingQrMode = isPairingQrMode,
       historyCount = historyRecords.size,
+      onPickFromGallery = {
+        viewModel.notifyUserActivity()
+        galleryPickerLauncher.launch(
+          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+      },
       onOpenHistory = { showHistorySheet = true },
       onOpenSettings = { showSettingsSheet = true },
+      onCancelPairing = viewModel::cancelPairingQrScan,
     )
 
     Column(
@@ -206,9 +271,11 @@ private fun LumaScanRoot(
     ) {
       FloatingScanResultCard(
         scanRecord = latestScan,
+        lookupState = lookupState,
         isHoldLocked = isHoldLocked,
         onCopy = { record -> copyToClipboard(context, record.code) },
         onShare = { record -> shareText(context, record.code, record.format) },
+        onEditProduct = { record -> editingScanRecord = record },
         onResumeHold = viewModel::resumeFromHold,
         onDismiss = viewModel::dismissLatestScanPill,
       )
@@ -230,12 +297,17 @@ private fun LumaScanRoot(
         onToggleVibrate = viewModel::toggleVibrate,
       )
     }
+
+    if (isIdlePaused && !anySheetOpen) {
+      IdleStandbyOverlay(onResume = viewModel::resumeFromIdle)
+    }
   }
 
   if (showHistorySheet) {
     HistoryBottomSheet(
       records = historyRecords,
       aggregatedItems = aggregatedHistory,
+      cachedProducts = cachedProducts,
       onDismiss = { showHistorySheet = false },
       onCopyCode = { code -> copyToClipboard(context, code) },
       onShareCode = { code, format -> shareText(context, code, format) },
@@ -243,12 +315,15 @@ private fun LumaScanRoot(
         coroutineScope.launch {
           val uri = viewModel.exportCsvUri(grouped)
           if (uri != null) {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-              type = "text/csv"
-              putExtra(Intent.EXTRA_STREAM, uri)
-              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Export LumaScan CSV"))
+            shareFileUri(context, uri, "text/csv", "Export LumaScan CSV")
+          }
+        }
+      },
+      onExportJson = { grouped ->
+        coroutineScope.launch {
+          val uri = viewModel.exportJsonUri(grouped)
+          if (uri != null) {
+            shareFileUri(context, uri, "application/json", "Export LumaScan JSON")
           }
         }
       },
@@ -273,8 +348,39 @@ private fun LumaScanRoot(
       onCooldownChanged = viewModel::setDuplicateCooldownMs,
       onToggleMonoPreview = viewModel::toggleMonochromePreviewInHighContrast,
       onToggleAntiGlareAutoEv = viewModel::toggleAntiGlareAutoEv,
+      onIdleTimeoutSelected = viewModel::setIdleTimeoutSeconds,
+      onAlwaysOnModeChanged = viewModel::setAlwaysOnMode,
+      onOfflineLookupOnlyChanged = viewModel::setOfflineLookupOnly,
+      onVolumeTriggerChanged = viewModel::setVolumeButtonTrigger,
+      onTelemetryOverlayChanged = viewModel::setShowTelemetryOverlay,
       onWebhookConfigChanged = viewModel::updateWebhookConfig,
       onTestWebhook = viewModel::testWebhook,
+      onScanPairingQr = {
+        showSettingsSheet = false
+        viewModel.startPairingQrScan()
+      },
+    )
+  }
+
+  val recordBeingEdited = editingScanRecord
+  if (recordBeingEdited != null) {
+    val activeLookup = lookupState?.takeIf { it.barcode == recordBeingEdited.code }
+    ProductEditorBottomSheet(
+      barcode = recordBeingEdited.code,
+      gs1Origin = activeLookup?.gs1Origin,
+      existingProduct = cachedProducts[recordBeingEdited.code] ?: activeLookup?.product,
+      onDismiss = { editingScanRecord = null },
+      onSave = { name, brand, category, quantity, noteOrPrice ->
+        viewModel.saveCustomProduct(
+          barcode = recordBeingEdited.code,
+          name = name,
+          brand = brand,
+          category = category,
+          quantity = quantity,
+          noteOrPrice = noteOrPrice,
+        )
+        editingScanRecord = null
+      },
     )
   }
 }
@@ -292,4 +398,13 @@ private fun shareText(context: Context, code: String, format: String) {
     putExtra(Intent.EXTRA_TEXT, code)
   }
   context.startActivity(Intent.createChooser(intent, "Share Scanned Code"))
+}
+
+private fun shareFileUri(context: Context, uri: Uri, mimeType: String, title: String) {
+  val intent = Intent(Intent.ACTION_SEND).apply {
+    type = mimeType
+    putExtra(Intent.EXTRA_STREAM, uri)
+    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+  }
+  context.startActivity(Intent.createChooser(intent, title))
 }

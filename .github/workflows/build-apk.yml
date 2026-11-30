@@ -61,7 +61,7 @@ jobs:
           LUMASCAN_KEY_PASSWORD: ${{ secrets.LUMASCAN_KEY_PASSWORD }}
         run: ./gradlew assembleRelease
 
-      - name: Package APK outputs
+      - name: Package & sign installable APK outputs
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
@@ -75,7 +75,15 @@ jobs:
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
             cp app/build/outputs/apk/release/app-release.apk "build-artifacts/${PREFIX}.apk"
           elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp app/build/outputs/apk/release/app-release-unsigned.apk "build-artifacts/${PREFIX}-release-unsigned.apk"
+            BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+            "$BUILD_TOOLS_DIR/zipalign" -p -f 4 app/build/outputs/apk/release/app-release-unsigned.apk /tmp/lumascan-aligned.apk
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks "$HOME/.android/debug.keystore" \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --out "build-artifacts/${PREFIX}.apk" \
+              /tmp/lumascan-aligned.apk
+            "$BUILD_TOOLS_DIR/apksigner" verify "build-artifacts/${PREFIX}.apk"
           fi
 
       - name: Upload APK build artifacts
@@ -88,13 +96,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "${{ github.ref_name }} - LumaScan Barcode & QR Scanner Prototype"
+          name: "${{ github.ref_name }} - LumaScan Barcode & QR Scanner"
           body: |
-            Initial v0.1.0 prototype release of **LumaScan** (`com.lumascan.scanner`).
+            Release **${{ github.ref_name }}** of **LumaScan** (`com.lumascan.scanner`).
 
-            - Offline bundled Google ML Kit barcode engine (`1D+2D` and `1D-FAST` ROI modes)
-            - Raw Y-plane luminance crop + toggleable High-Contrast / monochrome preview filter
-            - Smart `1.5x` default zoom, pinch/slider/preset controls, center-weighted AF + tap-to-focus
-            - Hysteresis `AUTO`/`ON`/`OFF` flash + anti-glare `-EV` exposure compensation
-            - Audio + haptic feedback, deduplication cooldown, local history + CSV export, optional HTTP/WS push
+            ### Highlights in v0.2.0
+            - **Battery & Thermal Optimization:** <=720p `ImageAnalysis` cap, 8–10 FPS inference throttling (100ms), mode-specific 1D format pruning, reusable `BarcodeScanner` instances, auto-idle standby (`30s`/`60s`/`120s` + Always-On toggle), and instant torch/analysis pause on standby or sheets.
+            - **0ms Offline GS1 Origin & Multi-API Lookup:** Local GS1 country-prefix flags (`🇮🇳 India`, `🇨🇳 China`, `🇯🇵 Japan`, etc.), Room product cache, async fallback chain (`OpenLibrary` -> `OpenFoodFacts` -> `OpenProductsFacts` -> `OpenBeautyFacts` -> `UPCitemdb`), plus 1-tap offline custom product saving.
+            - **Retail & ERP Upgrades:** Volume-button physical trigger, Batch/Inventory Count mode with CSV & JSON export, Gallery image scanning (`PickVisualMedia`), 1-tap QR desktop pairing (`lumascan://pair?url=...`), zero-dependency desktop receiver (`tools/desktop-receiver/receiver.py`), and optional Developer Telemetry overlay.
           files: build-artifacts/*.apk

@@ -58,7 +58,8 @@ fun CameraScannerViewport(
   highContrastMode: Boolean,
   monochromePreviewInHighContrast: Boolean,
   barcodeFormatMode: BarcodeFormatMode,
-  isHoldLocked: Boolean,
+  isAnalysisPaused: Boolean,
+  focusTriggerNonce: Long,
   desiredEvIndex: Int,
   onZoomRatioChanged: (Float) -> Unit,
   onCapabilitiesResolved: (CameraCapabilities) -> Unit,
@@ -135,8 +136,8 @@ fun CameraScannerViewport(
     analyzer.flashMode = flashMode
   }
 
-  LaunchedEffect(isHoldLocked) {
-    analyzer.isPaused = isHoldLocked
+  LaunchedEffect(isAnalysisPaused) {
+    analyzer.isPaused = isAnalysisPaused
   }
 
   // Toggle live high-contrast monochrome hardware layer filter without rebinding camera
@@ -149,11 +150,21 @@ fun CameraScannerViewport(
     }
   }
 
-  // Apply torch state whenever requested by AutoFlashController or user toggle
-  LaunchedEffect(boundCamera, torchRequested) {
+  // Apply torch state; force OFF immediately whenever analysis is paused (standby or modal sheet)
+  LaunchedEffect(boundCamera, torchRequested, isAnalysisPaused) {
     val cam = boundCamera ?: return@LaunchedEffect
+    val shouldEnable = torchRequested && !isAnalysisPaused
     if (cam.cameraInfo.hasFlashUnit()) {
-      cam.cameraControl.enableTorch(torchRequested)
+      cam.cameraControl.enableTorch(shouldEnable)
+    }
+    currentOnTorchActiveChanged(shouldEnable)
+  }
+
+  // Re-lock center AF immediately when triggered via volume key or standby resume
+  LaunchedEffect(boundCamera, focusTriggerNonce) {
+    val cam = boundCamera ?: return@LaunchedEffect
+    if (focusTriggerNonce > 0L) {
+      triggerCenterFocus(cam, previewViewRef)
     }
   }
 
@@ -184,9 +195,9 @@ fun CameraScannerViewport(
   }
 
   // Continuous center-weighted AF maintenance while actively scanning
-  LaunchedEffect(boundCamera, isHoldLocked) {
+  LaunchedEffect(boundCamera, isAnalysisPaused) {
     val cam = boundCamera ?: return@LaunchedEffect
-    while (!isHoldLocked) {
+    while (!isAnalysisPaused) {
       kotlinx.coroutines.delay(3_800L)
       val sinceManual = SystemClock.elapsedRealtime() - lastManualFocusMs
       if (sinceManual > 3_200L) {
@@ -208,7 +219,7 @@ fun CameraScannerViewport(
         }
 
         Lifecycle.Event.ON_RESUME -> {
-          analyzer.isPaused = isHoldLocked
+          analyzer.isPaused = isAnalysisPaused
           boundCamera?.let { triggerCenterFocus(it, previewViewRef) }
         }
 
@@ -299,7 +310,17 @@ fun CameraScannerViewport(
               val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
               cameraProviderRef = cameraProvider
 
-              val resolutionSelector = ResolutionSelector.Builder()
+              // Cap ImageAnalysis strictly at <= 720p for thermal & battery efficiency
+              val analysisResolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                  ResolutionStrategy(
+                    Size(1280, 720),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                  ),
+                )
+                .build()
+
+              val previewResolutionSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
                   ResolutionStrategy(
                     Size(1280, 720),
@@ -309,14 +330,14 @@ fun CameraScannerViewport(
                 .build()
 
               val preview = Preview.Builder()
-                .setResolutionSelector(resolutionSelector)
+                .setResolutionSelector(previewResolutionSelector)
                 .build()
                 .also { it.surfaceProvider = surfaceProvider }
 
               val imageAnalysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                .setResolutionSelector(resolutionSelector)
+                .setResolutionSelector(analysisResolutionSelector)
                 .build()
                 .also { it.setAnalyzer(analyzerExecutor, analyzer) }
 

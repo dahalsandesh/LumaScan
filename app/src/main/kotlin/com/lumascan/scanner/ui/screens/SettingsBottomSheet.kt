@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -78,8 +80,14 @@ fun SettingsBottomSheet(
   onCooldownChanged: (Long) -> Unit,
   onToggleMonoPreview: (Boolean) -> Unit,
   onToggleAntiGlareAutoEv: () -> Unit,
+  onIdleTimeoutSelected: (Int) -> Unit,
+  onAlwaysOnModeChanged: (Boolean) -> Unit,
+  onOfflineLookupOnlyChanged: (Boolean) -> Unit,
+  onVolumeTriggerChanged: (Boolean) -> Unit,
+  onTelemetryOverlayChanged: (Boolean) -> Unit,
   onWebhookConfigChanged: (Boolean, String) -> Unit,
   onTestWebhook: (String) -> Unit,
+  onScanPairingQr: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   var urlDraft by remember(preferences.webhookUrl) { mutableStateOf(preferences.webhookUrl) }
@@ -96,9 +104,8 @@ fun SettingsBottomSheet(
         .verticalScroll(rememberScrollState())
         .padding(horizontal = 16.dp)
         .padding(bottom = 28.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      // Brand Header
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -115,14 +122,13 @@ fun SettingsBottomSheet(
             color = TextPrimary,
           )
           Text(
-            text = "v${BuildConfig.VERSION_NAME} · Offline ML Kit + Y-Plane Pipeline",
+            text = "v${BuildConfig.VERSION_NAME} · Offline ML Kit + Y-Plane + GS1/Room",
             style = MonoCodeStyle.copy(fontSize = 11.sp),
             color = EmeraldLaser,
           )
         }
       }
 
-      // Optics & Pipeline Settings
       SectionCard(title = "Optics & Decoding Pipeline") {
         Text(
           text = "Default Launch Zoom (Minimum Focus Distance Aid)",
@@ -208,8 +214,74 @@ fun SettingsBottomSheet(
         )
       }
 
-      // Optional Prototype Webhook / WebSocket Bridge
-      SectionCard(title = "Desktop Billing Push (Optional Prototype)") {
+      SectionCard(title = "Battery, Thermal & Hardware Triggers") {
+        SwitchSettingRow(
+          title = "Always-On Counter Mode",
+          subtitle = "Disable auto-standby pause for plugged-in POS counters",
+          checked = preferences.alwaysOnMode,
+          onCheckedChange = onAlwaysOnModeChanged,
+        )
+
+        if (!preferences.alwaysOnMode) {
+          Text(
+            text = "Auto-Idle Standby Timeout",
+            style = MaterialTheme.typography.labelSmall,
+            color = TextSecondary,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            listOf(30, 60, 120).forEach { secs ->
+              FilterChip(
+                selected = preferences.idleTimeoutSeconds == secs,
+                onClick = { onIdleTimeoutSelected(secs) },
+                label = { Text("${secs}s", style = MonoCodeStyle.copy(fontSize = 12.sp)) },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = EmeraldDim,
+                  selectedLabelColor = EmeraldLaser,
+                  containerColor = CharcoalSurface,
+                  labelColor = TextSecondary,
+                ),
+              )
+            }
+          }
+        }
+
+        HorizontalDivider(color = SlateBorder)
+
+        SwitchSettingRow(
+          title = "Volume-Button Scan Trigger",
+          subtitle = "Press Volume Up/Down to trigger or resume in Hold mode",
+          checked = preferences.volumeButtonTrigger,
+          onCheckedChange = onVolumeTriggerChanged,
+        )
+
+        HorizontalDivider(color = SlateBorder)
+
+        SwitchSettingRow(
+          title = "Developer Telemetry Overlay",
+          subtitle = "Show analyzed FPS (<=10), Y-luma, decode ms & API cache latency",
+          checked = preferences.showTelemetryOverlay,
+          onCheckedChange = onTelemetryOverlayChanged,
+        )
+      }
+
+      SectionCard(title = "Offline GS1 Origin & Product Lookup") {
+        SwitchSettingRow(
+          title = "Offline-Only Product Lookup",
+          subtitle = "Use 0ms GS1 country prefix + local Room cache only (no internet API calls)",
+          checked = preferences.offlineLookupOnly,
+          onCheckedChange = onOfflineLookupOnlyChanged,
+        )
+        Text(
+          text = "When online: OpenLibrary (ISBN 978/979) -> OpenFoodFacts -> OpenProductsFacts -> OpenBeautyFacts -> UPCitemdb (3.5s timeout, auto-cached locally).",
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMuted,
+        )
+      }
+
+      SectionCard(title = "Desktop Billing Push & 1-Tap Pairing") {
         SwitchSettingRow(
           title = "Forward Scans in Real Time",
           subtitle = "Disabled by default. Supports local HTTP POST or WebSocket.",
@@ -253,22 +325,24 @@ fun SettingsBottomSheet(
 
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          val statusColor = when (webhookState.status) {
-            WebhookStatus.SENT, WebhookStatus.CONNECTED -> EmeraldLaser
-            WebhookStatus.CONNECTING -> AmberPulse
-            WebhookStatus.ERROR -> CrimsonAlert
-            WebhookStatus.IDLE -> TextSecondary
-          }
-          Text(
-            text = webhookState.detail,
-            style = MonoCodeStyle.copy(fontSize = 11.sp),
-            color = statusColor,
+          OutlinedButton(
+            onClick = onScanPairingQr,
             modifier = Modifier.weight(1f),
-          )
-          Spacer(modifier = Modifier.width(8.dp))
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, CyanInfo.copy(alpha = 0.7f)),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.QrCodeScanner,
+              contentDescription = null,
+              tint = CyanInfo,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Scan Pairing QR", color = CyanInfo, style = MaterialTheme.typography.labelMedium)
+          }
+
           Button(
             onClick = {
               onWebhookConfigChanged(preferences.webhookEnabled, urlDraft)
@@ -285,18 +359,17 @@ fun SettingsBottomSheet(
           }
         }
 
-        Surface(
-          color = ObsidianBg,
-          shape = RoundedCornerShape(10.dp),
-          border = BorderStroke(1.dp, SlateBorder),
-        ) {
-          Text(
-            text = """JSON: {"code":"4902430840200","format":"EAN-13","timestamp":1732980000,"latencyMs":12}""",
-            style = MonoCodeStyle.copy(fontSize = 10.sp),
-            color = TextSecondary,
-            modifier = Modifier.padding(10.dp),
-          )
+        val statusColor = when (webhookState.status) {
+          WebhookStatus.SENT, WebhookStatus.CONNECTED -> EmeraldLaser
+          WebhookStatus.CONNECTING -> AmberPulse
+          WebhookStatus.ERROR -> CrimsonAlert
+          WebhookStatus.IDLE -> TextSecondary
         }
+        Text(
+          text = webhookState.detail,
+          style = MonoCodeStyle.copy(fontSize = 11.sp),
+          color = statusColor,
+        )
       }
 
       Spacer(modifier = Modifier.height(4.dp))

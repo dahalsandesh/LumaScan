@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -51,10 +52,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumascan.scanner.engine.Gs1CountryDecoder
 import com.lumascan.scanner.model.AggregatedScanItem
+import com.lumascan.scanner.model.ProductInfo
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.ui.theme.CharcoalSurface
 import com.lumascan.scanner.ui.theme.CrimsonAlert
+import com.lumascan.scanner.ui.theme.CyanInfo
 import com.lumascan.scanner.ui.theme.EmeraldDim
 import com.lumascan.scanner.ui.theme.EmeraldLaser
 import com.lumascan.scanner.ui.theme.MonoCodeStyle
@@ -73,10 +77,12 @@ import java.time.format.DateTimeFormatter
 fun HistoryBottomSheet(
   records: List<ScanRecord>,
   aggregatedItems: List<AggregatedScanItem>,
+  cachedProducts: Map<String, ProductInfo>,
   onDismiss: () -> Unit,
   onCopyCode: (String) -> Unit,
   onShareCode: (String, String) -> Unit,
   onExportCsv: (grouped: Boolean) -> Unit,
+  onExportJson: (grouped: Boolean) -> Unit,
   onDeleteRecord: (String) -> Unit,
   onDeleteGroup: (String, String) -> Unit,
   onIncrementGroup: (String, String) -> Unit,
@@ -84,7 +90,7 @@ fun HistoryBottomSheet(
   onClearAll: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-  var groupedMode by remember { mutableStateOf(true) }
+  var batchCountMode by remember { mutableStateOf(true) }
   var searchQuery by remember { mutableStateOf("") }
   var confirmClearOpen by remember { mutableStateOf(false) }
 
@@ -92,19 +98,23 @@ fun HistoryBottomSheet(
     DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
   }
 
-  val filteredRecords = remember(records, searchQuery) {
+  val filteredRecords = remember(records, searchQuery, cachedProducts) {
     if (searchQuery.isBlank()) records
-    else records.filter {
-      it.code.contains(searchQuery, ignoreCase = true) ||
-        it.format.contains(searchQuery, ignoreCase = true)
+    else records.filter { rec ->
+      val product = cachedProducts[rec.code]
+      rec.code.contains(searchQuery, ignoreCase = true) ||
+        rec.format.contains(searchQuery, ignoreCase = true) ||
+        (product?.name?.contains(searchQuery, ignoreCase = true) == true)
     }
   }
 
-  val filteredGroups = remember(aggregatedItems, searchQuery) {
+  val filteredGroups = remember(aggregatedItems, searchQuery, cachedProducts) {
     if (searchQuery.isBlank()) aggregatedItems
-    else aggregatedItems.filter {
-      it.code.contains(searchQuery, ignoreCase = true) ||
-        it.format.contains(searchQuery, ignoreCase = true)
+    else aggregatedItems.filter { item ->
+      val product = cachedProducts[item.code]
+      item.code.contains(searchQuery, ignoreCase = true) ||
+        item.format.contains(searchQuery, ignoreCase = true) ||
+        (product?.name?.contains(searchQuery, ignoreCase = true) == true)
     }
   }
 
@@ -128,12 +138,12 @@ fun HistoryBottomSheet(
       ) {
         Column {
           Text(
-            text = "Scan History",
+            text = "Scan History & Batch Count",
             style = MaterialTheme.typography.titleLarge,
             color = TextPrimary,
           )
           Text(
-            text = "${records.size} scans · ${aggregatedItems.size} unique SKUs",
+            text = "${records.size} total items · ${aggregatedItems.size} unique SKUs",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
           )
@@ -141,23 +151,44 @@ fun HistoryBottomSheet(
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
           OutlinedButton(
-            onClick = { onExportCsv(groupedMode) },
+            onClick = { onExportCsv(batchCountMode) },
             enabled = records.isNotEmpty(),
             shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, SlateBorder),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
           ) {
             Icon(
               imageVector = Icons.Rounded.Download,
               contentDescription = null,
-              modifier = Modifier.size(16.dp),
+              modifier = Modifier.size(15.dp),
               tint = if (records.isNotEmpty()) EmeraldLaser else TextMuted,
             )
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(3.dp))
             Text(
               text = "CSV",
               style = MaterialTheme.typography.labelMedium,
               color = if (records.isNotEmpty()) EmeraldLaser else TextMuted,
+            )
+          }
+
+          OutlinedButton(
+            onClick = { onExportJson(batchCountMode) },
+            enabled = records.isNotEmpty(),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, SlateBorder),
+            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Code,
+              contentDescription = null,
+              modifier = Modifier.size(15.dp),
+              tint = if (records.isNotEmpty()) CyanInfo else TextMuted,
+            )
+            Spacer(modifier = Modifier.width(3.dp))
+            Text(
+              text = "JSON",
+              style = MaterialTheme.typography.labelMedium,
+              color = if (records.isNotEmpty()) CyanInfo else TextMuted,
             )
           }
 
@@ -167,7 +198,7 @@ fun HistoryBottomSheet(
             shape = RoundedCornerShape(10.dp),
             border = BorderStroke(1.dp, SlateBorder),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonAlert),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
           ) {
             Icon(
               imageVector = Icons.Rounded.DeleteOutline,
@@ -178,15 +209,14 @@ fun HistoryBottomSheet(
         }
       }
 
-      // View mode toggle: Grouped Qty vs Timeline
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         FilterChip(
-          selected = groupedMode,
-          onClick = { groupedMode = true },
-          label = { Text("Grouped Qty") },
+          selected = batchCountMode,
+          onClick = { batchCountMode = true },
+          label = { Text("Batch / Inventory Count") },
           colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = EmeraldDim,
             selectedLabelColor = EmeraldLaser,
@@ -195,9 +225,9 @@ fun HistoryBottomSheet(
           ),
         )
         FilterChip(
-          selected = !groupedMode,
-          onClick = { groupedMode = false },
-          label = { Text("Chronological") },
+          selected = !batchCountMode,
+          onClick = { batchCountMode = false },
+          label = { Text("Timeline") },
           colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = EmeraldDim,
             selectedLabelColor = EmeraldLaser,
@@ -207,13 +237,13 @@ fun HistoryBottomSheet(
         )
       }
 
-      if (records.size > 3) {
+      if (records.size > 2) {
         OutlinedTextField(
           value = searchQuery,
           onValueChange = { searchQuery = it },
           modifier = Modifier.fillMaxWidth(),
           singleLine = true,
-          placeholder = { Text("Filter code or format...", color = TextMuted) },
+          placeholder = { Text("Filter code, format, or product name...", color = TextMuted) },
           leadingIcon = {
             Icon(
               imageVector = Icons.Rounded.Search,
@@ -253,10 +283,11 @@ fun HistoryBottomSheet(
             .heightIn(max = 420.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          if (groupedMode) {
+          if (batchCountMode) {
             items(filteredGroups, key = { it.key }) { item ->
               AggregatedHistoryCard(
                 item = item,
+                product = cachedProducts[item.code],
                 formattedTime = timeFormatter.format(Instant.ofEpochMilli(item.latestTimestampMs)),
                 onCopy = { onCopyCode(item.code) },
                 onShare = { onShareCode(item.code, item.format) },
@@ -269,6 +300,7 @@ fun HistoryBottomSheet(
             items(filteredRecords, key = { it.id }) { record ->
               TimelineHistoryCard(
                 record = record,
+                product = cachedProducts[record.code],
                 formattedTime = timeFormatter.format(Instant.ofEpochMilli(record.timestampMs)),
                 onCopy = { onCopyCode(record.code) },
                 onShare = { onShareCode(record.code, record.format) },
@@ -288,7 +320,7 @@ fun HistoryBottomSheet(
       title = { Text("Clear Scan History?", color = TextPrimary) },
       text = {
         Text(
-          text = "This removes all ${records.size} locally stored scans.",
+          text = "This removes all ${records.size} locally stored scans (cached product names stay saved).",
           color = TextSecondary,
         )
       },
@@ -314,6 +346,7 @@ fun HistoryBottomSheet(
 @Composable
 private fun AggregatedHistoryCard(
   item: AggregatedScanItem,
+  product: ProductInfo?,
   formattedTime: String,
   onCopy: () -> Unit,
   onShare: () -> Unit,
@@ -321,6 +354,8 @@ private fun AggregatedHistoryCard(
   onDecrement: () -> Unit,
   onDelete: () -> Unit,
 ) {
+  val origin = remember(item.code, item.format) { Gs1CountryDecoder.decode(item.code, item.format) }
+
   Surface(
     color = SlateCard,
     shape = RoundedCornerShape(14.dp),
@@ -330,7 +365,7 @@ private fun AggregatedHistoryCard(
       modifier = Modifier
         .fillMaxWidth()
         .padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -339,9 +374,15 @@ private fun AggregatedHistoryCard(
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           FormatBadge(item.format)
+          if (origin != null) {
+            Text(
+              text = origin.flagEmoji,
+              style = MaterialTheme.typography.labelMedium,
+            )
+          }
           Text(
             text = formattedTime,
             style = MonoCodeStyle.copy(fontSize = 11.sp),
@@ -349,7 +390,6 @@ private fun AggregatedHistoryCard(
           )
         }
 
-        // Quantity Stepper
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -384,6 +424,30 @@ private fun AggregatedHistoryCard(
         }
       }
 
+      if (product != null && product.name.isNotBlank()) {
+        Text(
+          text = product.name,
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        val sub = listOfNotNull(
+          product.brand.takeIf { it.isNotBlank() },
+          product.quantity.takeIf { it.isNotBlank() },
+          product.customNoteOrPrice.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        if (sub.isNotBlank()) {
+          Text(
+            text = sub,
+            style = MaterialTheme.typography.labelSmall,
+            color = CyanInfo,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -391,35 +455,35 @@ private fun AggregatedHistoryCard(
       ) {
         Text(
           text = item.code,
-          style = MonoCodeStyle.copy(fontSize = 15.sp),
-          color = TextPrimary,
+          style = MonoCodeStyle.copy(fontSize = 14.sp),
+          color = if (product != null) TextSecondary else TextPrimary,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f),
         )
         Row {
-          IconButton(onClick = onCopy, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
             Icon(
               imageVector = Icons.Rounded.ContentCopy,
               contentDescription = "Copy",
               tint = TextSecondary,
-              modifier = Modifier.size(17.dp),
+              modifier = Modifier.size(16.dp),
             )
           }
-          IconButton(onClick = onShare, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onShare, modifier = Modifier.size(30.dp)) {
             Icon(
               imageVector = Icons.Rounded.Share,
               contentDescription = "Share",
               tint = TextSecondary,
-              modifier = Modifier.size(17.dp),
+              modifier = Modifier.size(16.dp),
             )
           }
-          IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
             Icon(
               imageVector = Icons.Rounded.DeleteOutline,
               contentDescription = "Delete",
               tint = CrimsonAlert.copy(alpha = 0.85f),
-              modifier = Modifier.size(17.dp),
+              modifier = Modifier.size(16.dp),
             )
           }
         }
@@ -431,6 +495,7 @@ private fun AggregatedHistoryCard(
 @Composable
 private fun TimelineHistoryCard(
   record: ScanRecord,
+  product: ProductInfo?,
   formattedTime: String,
   onCopy: () -> Unit,
   onShare: () -> Unit,
@@ -445,7 +510,7 @@ private fun TimelineHistoryCard(
       modifier = Modifier
         .fillMaxWidth()
         .padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
+      verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -498,10 +563,20 @@ private fun TimelineHistoryCard(
         }
       }
 
+      if (product != null && product.name.isNotBlank()) {
+        Text(
+          text = product.name,
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
       Text(
         text = record.code,
-        style = MonoCodeStyle.copy(fontSize = 15.sp),
-        color = TextPrimary,
+        style = MonoCodeStyle.copy(fontSize = 14.sp),
+        color = if (product != null) TextSecondary else TextPrimary,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
