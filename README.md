@@ -1,47 +1,60 @@
-# LumaScan — High-Speed 1D & 2D Optical Barcode Scanner (v0.2.0)
+# LumaScan
 
-**LumaScan** (`com.lumascan.scanner`) is an offline-first, industrial-grade Android barcode and QR scanner engineered to deliver dedicated hardware-scanner responsiveness on budget and mid-range Android phones.
+Fast, offline-first 1D barcode and QR scanner for Android (`Android 8.0+` / API 26+).
 
----
-
-## Download & Install APK
-
-1. Download **`lumascan-v0.2.0.apk`** directly from **[GitHub Releases](https://github.com/dahalsandesh/LumaScan/releases/tag/v0.2.0)** (also built locally at `dist/lumascan-v0.2.0.apk`).
-2. Transfer or download the `.apk` onto your Android device (**Android 8.0 / API 26+**).
-3. Tap the downloaded APK file. If prompted, enable **Install unknown apps** for your browser or file manager (`Settings -> Apps -> Special app access -> Install unknown apps`).
-4. Launch **LumaScan** and grant **Camera** permission when prompted.
-
-> **100% Offline Ready:** LumaScan bundles Google ML Kit (`com.google.mlkit:barcode-scanning:17.3.0`), an offline GS1 country-prefix decoder, and a local Room product cache directly inside the APK.
+Built to make ordinary budget and mid-range phones scan glossy, curved, distant, or poorly lit product barcodes without cloud delays or clunky UI.
 
 ---
 
-## What's New in v0.2.0
+## Install on Android
 
-### Battery, Thermal & Lightweight Optimizations
-- **720p Analysis Cap:** `ImageAnalysis` uses `ResolutionSelector` targeting `1280x720` (`FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER`) with `STRATEGY_KEEP_ONLY_LATEST`.
-- **8–10 FPS Inference Throttling (`FrameThrottle`):** Enforces a minimum `100ms` interval between ML Kit inference passes while immediately closing skipped frames so camera buffers never stall.
-- **Zero-Allocation Reuse & Pruned 1D Formats:** Reuses pre-allocated `YPlaneProcessor` buffers and caches one `BarcodeScanner` instance per mode; `1D-FAST` restricts decoding solely to `EAN-13`, `EAN-8`, `UPC-A`, `UPC-E`, `CODE-128`, `CODE-39`, and `ITF`.
-- **Auto-Idle Standby & Sheet Pause:** Automatically turns OFF the LED torch, pauses `ImageAnalysis`, and displays a dark **"Scanner Paused — Tap anywhere to resume"** overlay after 60s of inactivity (configurable `30s`/`60s`/`120s` + **Always-On** counter mode in Settings), as well as whenever History, Settings, or Product Editor sheets open.
-
-### Offline GS1 Origin & Free Multi-API Product Lookup
-- **0ms GS1 Country-Prefix Decoder (`Gs1CountryDecoder`):** Instantly displays origin country + flag emoji (`🇮🇳 India`, `🇨🇳 China`, `🇹🇭 Thailand`, `🇻🇳 Vietnam`, `🇰🇷 South Korea`, `🇯🇵 Japan`, `🇺🇸 USA / Canada`, `🇬🇧 UK`, `🇩🇪 Germany`, `🏪 In-Store / Internal`, etc.) offline on every retail scan.
-- **Room Local Product Cache (`LumaScanDatabase`):** Caches resolved and custom products locally for `0ms` offline repeat scans.
-- **Zero-Key API Fallback Chain (with Offline-Only toggle):**
-  - **ISBN-13 (`978`/`979`):** `openlibrary.org`
-  - **Retail Barcodes:** `OpenFoodFacts` -> `OpenProductsFacts` -> `OpenBeautyFacts` -> `UPCitemdb` (`3.5s` timeout, `LumaScan/0.2.0 (Android)` User-Agent, graceful HTTP `429` handling).
-- **1-Tap Custom Local Product Save:** Inline **"Add Product Name"** / Edit sheet to save Name, Brand, Pack Size, Category, and Price/Note directly into Room.
-
-### Retail & ERP Upgrades
-- **Volume-Button Physical Trigger:** Intercepts `Volume Up / Down` to trigger or resume scans in `Hold` mode.
-- **Batch / Inventory Count Mode:** Aggregates scans with `×N` quantity steppers, resolved product names, and one-tap **CSV** & **JSON** Share Sheet exports.
-- **Scan from Gallery:** Photo Picker (`PickVisualMedia`) button on the top HUD decodes barcodes/QR codes from saved photos or screenshots.
-- **1-Tap QR Desktop Pairing + Telemetry Overlay:** Scan `lumascan://pair?url=...` from Settings -> **Scan Pairing QR**, and toggle the **Developer Telemetry Overlay** for analyzed FPS, Y-plane brightness, decode ms, zoom ratio, and cache/API lookup timings.
+1. Download **`LumaScan-v0.3.0.apk`** from **[Releases](https://github.com/dahalsandesh/LumaScan/releases/tag/v0.3.0)**.
+2. Open the `.apk` on your phone (allow **Install unknown apps** if Android asks).
+3. Grant Camera permission and start scanning — the barcode model runs 100% offline on the device.
 
 ---
 
-## Testing Desktop Billing Push (`tools/desktop-receiver/`)
+## Where LumaScan Fits Best
 
-LumaScan includes a zero-dependency Python 3 test receiver that listens for **both HTTP POST (`/scan`) and WebSocket (`/ws`)** on the same port and prints a scannable pairing QR directly in your terminal:
+- **Retail Billing & POS Counters:** Pair a phone over local Wi-Fi in one scan (`Settings -> Scan Pairing QR`) and stream scanned barcodes straight into your billing terminal.
+- **Warehouse & Stock Inventory:** Switch History to **Batch / Inventory Count** to tally quantities (`×1`, `×2`, `×3`...) and export `CSV` or `JSON` into Excel or your ERP.
+- **Grocery, Pharmacy & Small Shops:** Offline GS1 prefix lookup identifies country of origin immediately; unknown local SKUs can be saved once with name, category, and price/shelf note for instant offline lookup next time.
+- **Bookstores & Libraries:** `978` / `979` ISBN-13 barcodes automatically resolve book title, publisher, and page count via Open Library.
+- **Receiving Docks & Field Delivery:** Auto-zoom helps read labels further away, auto-contrast handles faded thermal stickers, and physical Volume buttons work as a quick scan trigger in Hold mode.
+
+---
+
+## How It Works Under the Hood
+
+Most phone scanners stall because they convert full 4K camera frames to color Bitmaps every frame. LumaScan reads only the grayscale luminance channel (`Y` plane), adapts automatically to lighting and label distance, and keeps battery draw low:
+
+```mermaid
+flowchart LR
+    Cam["CameraX <=720p YUV_420_888"] --> Throttle["100ms Throttle (<=10 FPS)"]
+    Throttle --> YPlane["Y-Plane ROI Crop + Edge & Luma Metrics"]
+    YPlane --> Adapt["Auto-Contrast / Auto-EV / Auto-Flash / Auto-Zoom"]
+    Adapt --> MLKit["Bundled ML Kit (2:1 1D-Priority / 2D)"]
+    MLKit --> Cache["0ms GS1 Origin + Room Cache (+ Free API Fallback)"]
+    MLKit --> Out["History Batch Count / CSV & JSON / Wi-Fi POS Push"]
+```
+
+### Automatic by Default, Developer Controls When Needed
+
+By default, normal users only see what they need on screen: **Light (`Auto / On / Off`)**, **Zoom presets (`1.0x / 1.5x / 2.5x`)**, **Continuous vs Hold**, **Beep**, and **Vibrate**. Everything else adapts automatically:
+
+- **Auto Contrast:** Measures dynamic range in the scan box and stretches faint, shadowed, or dark blue-on-black prints before decoding—without distorting crisp labels.
+- **Auto Anti-Glare EV:** Drops exposure slightly when glossy packaging or the LED flash clips highlights.
+- **Auto Distant Zoom:** If dense barcode bars are visible in the center but haven't decoded yet, zoom gently steps up toward `2.0x–3.0x` and resets once clear.
+- **Auto 1D-Priority:** Checks fast 1D retail formats (`EAN-13`, `UPC-A`, `Code-128`, etc.) twice as often and favors them over nearby marketing QR tags, while still catching QR codes automatically.
+- **Auto Standby:** Pauses the camera and kills the LED torch after 60 seconds of inactivity (or whenever you open History/Settings).
+
+Need manual overrides? Turn on **Developer & Advanced Settings** in Settings to unlock manual contrast/monochrome preview, manual EV steps, decoder priority, live telemetry overlay, and the trial **Laser-Flash Sensation** confirmation pulse.
+
+---
+
+## Live Desktop POS Receiver (`tools/desktop-receiver`)
+
+No extra packages needed—uses standard Python 3:
 
 ```bash
 # HTTP POST mode (default)
@@ -51,29 +64,20 @@ python3 tools/desktop-receiver/receiver.py --port 8080
 python3 tools/desktop-receiver/receiver.py --port 8080 --ws
 ```
 
-1. Ensure your Android phone and computer are on the same Wi-Fi/LAN.
-2. In LumaScan, open **Settings -> Scan Pairing QR** and point the camera at the QR printed in your terminal.
-3. Scan any barcode; the desktop terminal logs incoming JSON payloads live:
+1. Keep your phone and computer on the same Wi-Fi.
+2. Open **Settings -> Scan Pairing QR** in LumaScan and point at the QR printed in your terminal.
+3. Scanned items appear live as JSON:
    ```json
    {"code": "4902430840200", "format": "EAN-13", "timestamp": 1732980000000, "latencyMs": 14}
    ```
 
 ---
 
-## Building Locally
+## Build from Source
 
-### Prerequisites
-- JDK 17+ (or Android Studio JBR)
-- Android SDK Platform `36` (`compileSdk 36` required by CameraX `1.7.0`, with `targetSdk 35` & `minSdk 26`) & Build-Tools `35.0.0`+
+Requires JDK 17+, Android SDK Platform `36` (`targetSdk 35`, `minSdk 26`), and Build-Tools `35.0.0`+.
 
-### Gradle CLI Commands
 ```bash
-# Run JVM unit tests
-./gradlew testDebugUnitTest
-
-# Build debug APK
-./gradlew assembleDebug
-
-# Build signed release APK (with keystore.properties or LUMASCAN_KEYSTORE_* env vars)
-./gradlew assembleRelease
+./gradlew testDebugUnitTest   # Run JVM unit tests
+./gradlew assembleRelease     # Build minified APK
 ```

@@ -1,4 +1,4 @@
-name: Build LumaScan APK
+name: Build & Release LumaScan APK
 
 on:
   push:
@@ -41,9 +41,6 @@ jobs:
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug
-
       - name: Decode optional release keystore
         env:
           KEYSTORE_B64: ${{ secrets.LUMASCAN_KEYSTORE_BASE64 }}
@@ -61,36 +58,32 @@ jobs:
           LUMASCAN_KEY_PASSWORD: ${{ secrets.LUMASCAN_KEY_PASSWORD }}
         run: ./gradlew assembleRelease
 
-      - name: Package & sign installable APK outputs
+      - name: Package single installable APK
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           mkdir -p build-artifacts
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            PREFIX="lumascan-${TAG_NAME}"
+            APK_NAME="LumaScan-${TAG_NAME}.apk"
           else
-            PREFIX="lumascan"
+            APK_NAME="LumaScan-${TAG_NAME}-build.apk"
           fi
-          cp app/build/outputs/apk/debug/app-debug.apk "build-artifacts/${PREFIX}-debug.apk"
+
           if [ -f app/build/outputs/apk/release/app-release.apk ]; then
-            cp app/build/outputs/apk/release/app-release.apk "build-artifacts/${PREFIX}.apk"
-          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            KS_PATH="$HOME/.android/debug.keystore"
-            KS_ALIAS="androiddebugkey"
-            KS_PASS="android"
-            if [ ! -f "$KS_PATH" ]; then
-              KS_PATH="/tmp/ci-preview.keystore"
-              KS_ALIAS="lumascan-ci"
-              rm -f "$KS_PATH"
-              keytool -genkeypair -noprompt \
-                -keystore "$KS_PATH" \
-                -alias "$KS_ALIAS" \
-                -keyalg RSA -keysize 2048 -validity 3650 \
-                -storepass "$KS_PASS" -keypass "$KS_PASS" \
-                -dname "CN=LumaScan CI Preview, O=LumaScan, C=US"
-            fi
+            cp app/build/outputs/apk/release/app-release.apk "build-artifacts/${APK_NAME}"
+          else
+            KS_PATH="/tmp/ci-release.keystore"
+            KS_ALIAS="lumascan-ci"
+            KS_PASS="lumascan-ci-2026"
+            rm -f "$KS_PATH"
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_PATH" \
+              -alias "$KS_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass "$KS_PASS" -keypass "$KS_PASS" \
+              -dname "CN=LumaScan CI Build, O=LumaScan, C=US"
+
             BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
-            echo "Signing release APK using $BUILD_TOOLS_DIR and $KS_PATH"
             "$BUILD_TOOLS_DIR/zipalign" -p -f 4 \
               app/build/outputs/apk/release/app-release-unsigned.apk \
               /tmp/lumascan-aligned.apk
@@ -99,27 +92,27 @@ jobs:
               --ks-key-alias "$KS_ALIAS" \
               --ks-pass "pass:$KS_PASS" \
               --key-pass "pass:$KS_PASS" \
-              --out "build-artifacts/${PREFIX}.apk" \
+              --out "build-artifacts/${APK_NAME}" \
               /tmp/lumascan-aligned.apk
-            "$BUILD_TOOLS_DIR/apksigner" verify --verbose "build-artifacts/${PREFIX}.apk"
+            "$BUILD_TOOLS_DIR/apksigner" verify "build-artifacts/${APK_NAME}"
           fi
 
-      - name: Upload APK build artifacts
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: lumascan-apks
+          name: lumascan-apk
           path: build-artifacts/*.apk
 
-      - name: Attach APK to GitHub Tag Release
+      - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: "${{ github.ref_name }} - LumaScan Barcode & QR Scanner"
+          name: "LumaScan ${{ github.ref_name }}"
           body: |
-            Release **${{ github.ref_name }}** of **LumaScan** (`com.lumascan.scanner`).
+            Installable Android release build of **LumaScan ${{ github.ref_name }}** (`com.lumascan.scanner`).
 
-            ### Highlights in v0.2.0
-            - **Battery & Thermal Optimization:** <=720p `ImageAnalysis` cap, 8–10 FPS inference throttling (100ms), mode-specific 1D format pruning, reusable `BarcodeScanner` instances, auto-idle standby (`30s`/`60s`/`120s` + Always-On toggle), and instant torch/analysis pause on standby or sheets.
-            - **0ms Offline GS1 Origin & Multi-API Lookup:** Local GS1 country-prefix flags (`🇮🇳 India`, `🇨🇳 China`, `🇯🇵 Japan`, etc.), Room product cache, async fallback chain (`OpenLibrary` -> `OpenFoodFacts` -> `OpenProductsFacts` -> `OpenBeautyFacts` -> `UPCitemdb`), plus 1-tap offline custom product saving.
-            - **Retail & ERP Upgrades:** Volume-button physical trigger, Batch/Inventory Count mode with CSV & JSON export, Gallery image scanning (`PickVisualMedia`), 1-tap QR desktop pairing (`lumascan://pair?url=...`), zero-dependency desktop receiver (`tools/desktop-receiver/receiver.py`), and optional Developer Telemetry overlay.
+            ### Highlights
+            - **Auto-Adaptive Vision:** Automatically adjusts Y-plane contrast (e.g. faint or dark blue-on-black prints), exposure against LED glare, distant barcode zoom, and 1D retail format priority without cluttering the screen.
+            - **Clean Everyday UI + Developer Mode:** Simple 4-control scanner deck by default; toggle **Developer & Advanced Settings** for manual overrides, telemetry, and trial laser-flash pulse.
+            - **Offline-First & ERP Ready:** Instant GS1 country origin, local Room product cache, free API fallback, Batch/Inventory Count (`CSV` / `JSON` export), Gallery scan, Volume trigger, and 1-tap Desktop QR pairing.
           files: build-artifacts/*.apk
