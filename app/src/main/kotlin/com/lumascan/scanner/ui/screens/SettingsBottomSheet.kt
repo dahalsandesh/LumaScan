@@ -85,7 +85,6 @@ fun SettingsBottomSheet(
   onVibrateChanged: () -> Unit,
   onScanCaptureModeChanged: (ScanCaptureMode) -> Unit,
   onVolumeTriggerChanged: (Boolean) -> Unit,
-  onOfflineLookupOnlyChanged: (Boolean) -> Unit,
   onIdleTimeoutSelected: (Int) -> Unit,
   onAlwaysOnModeChanged: (Boolean) -> Unit,
   onWebhookConfigChanged: (Boolean, String) -> Unit,
@@ -193,15 +192,6 @@ fun SettingsBottomSheet(
           subtitle = "Use Volume Up/Down to scan or resume in Hold mode",
           checked = preferences.volumeButtonTrigger,
           onCheckedChange = onVolumeTriggerChanged,
-        )
-
-        HorizontalDivider(color = SlateBorder)
-
-        SwitchSettingRow(
-          title = "Offline-Only Product Lookup",
-          subtitle = "Use local GS1 country origin + offline product cache only",
-          checked = preferences.offlineLookupOnly,
-          onCheckedChange = onOfflineLookupOnlyChanged,
         )
       }
 

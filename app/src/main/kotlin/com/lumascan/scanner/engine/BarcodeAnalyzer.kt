@@ -33,7 +33,7 @@ class BarcodeAnalyzer(
   private val autoFlashController = AutoFlashController()
   private val autoExposureController = AutoExposureController()
   private val autoZoomController = AutoZoomController()
-  private val frameThrottle = FrameThrottle(minIntervalMs = 100L)
+  private val frameThrottle = FrameThrottle()
 
   @Volatile
   var formatMode: BarcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY
@@ -161,6 +161,12 @@ class BarcodeAnalyzer(
       contrastMode = contrastMode,
     )
 
+    // Activate high-speed burst mode when barcode edges appear in the reticle
+    frameThrottle.notifyBarcodeSignal(
+      hasBarcodeEdges = processed.centerEdgeEnergy >= 14,
+      nowMs = nowMs,
+    )
+
     val desiredTorch = autoFlashController.evaluate(
       flashMode = flashMode,
       rawLuminance = processed.meanLuminance,
@@ -223,6 +229,7 @@ class BarcodeAnalyzer(
         val rawValue = bestBarcode?.rawValue?.takeIf { it.isNotBlank() }
         if (bestBarcode != null && rawValue != null) {
           decodedInPass = true
+          frameThrottle.clearBurst()
           onBarcodeDetected(
             DetectedBarcode(
               code = rawValue,
@@ -234,6 +241,7 @@ class BarcodeAnalyzer(
       }
       .addOnCompleteListener {
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val completeNow = SystemClock.elapsedRealtime()
         val nextZoom = autoZoomController.evaluate(
           enabled = autoZoomEnabled,
           currentZoom = currentZoomRatio,
@@ -242,15 +250,14 @@ class BarcodeAnalyzer(
           defaultLaunchZoom = defaultLaunchZoom,
           edgeEnergy = processed.centerEdgeEnergy,
           decodedSuccessfully = decodedInPass,
-          nowMs = SystemClock.elapsedRealtime(),
+          nowMs = completeNow,
         )
         if (nextZoom != null) {
           onAutoZoomRequested(nextZoom)
         }
 
-        val publishNow = SystemClock.elapsedRealtime()
-        if (publishNow - lastTelemetryPublishMs >= 160L) {
-          lastTelemetryPublishMs = publishNow
+        if (completeNow - lastTelemetryPublishMs >= 160L) {
+          lastTelemetryPublishMs = completeNow
           onTelemetryUpdated(
             TelemetryState(
               decodeLatencyMs = elapsedMs,
@@ -263,6 +270,7 @@ class BarcodeAnalyzer(
               autoContrastGain = processed.contrastGain,
               adaptiveEvSteps = desiredEv,
               autoZoomActive = autoZoomEnabled && currentZoomRatio > defaultLaunchZoom + 0.15f,
+              burstModeActive = frameThrottle.isBurstActive(completeNow),
             ),
           )
         }

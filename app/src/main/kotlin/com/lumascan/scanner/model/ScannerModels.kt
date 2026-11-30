@@ -63,37 +63,6 @@ data class ExportedBatchItem(
   val quantity: Int,
   val latestTimestampMs: Long,
   val lastDecodeLatencyMs: Long,
-  val productName: String = "",
-  val brand: String = "",
-  val category: String = "",
-  val originCountry: String = "",
-  val customNoteOrPrice: String = "",
-)
-
-data class Gs1Origin(
-  val countryName: String,
-  val flagEmoji: String,
-)
-
-data class ProductInfo(
-  val barcode: String,
-  val name: String,
-  val brand: String = "",
-  val category: String = "",
-  val quantity: String = "",
-  val originCountry: String = "",
-  val imageUrl: String = "",
-  val customNoteOrPrice: String = "",
-  val source: String = "",
-)
-
-data class ProductLookupState(
-  val barcode: String = "",
-  val gs1Origin: Gs1Origin? = null,
-  val product: ProductInfo? = null,
-  val isLoading: Boolean = false,
-  val resolutionTimeMs: Long = 0L,
-  val fromCache: Boolean = false,
 )
 
 data class ScannerPreferences(
@@ -118,7 +87,6 @@ data class ScannerPreferences(
   val webhookUrl: String = "",
   val idleTimeoutSeconds: Int = 60,
   val alwaysOnMode: Boolean = false,
-  val offlineLookupOnly: Boolean = false,
   val volumeButtonTrigger: Boolean = true,
   val showTelemetryOverlay: Boolean = false,
 )
@@ -134,8 +102,7 @@ data class TelemetryState(
   val autoContrastGain: Float = 1.0f,
   val adaptiveEvSteps: Int = 0,
   val autoZoomActive: Boolean = false,
-  val lastLookupResolutionMs: Long = 0L,
-  val lastLookupSource: String = "",
+  val burstModeActive: Boolean = false,
 )
 
 data class CameraCapabilities(

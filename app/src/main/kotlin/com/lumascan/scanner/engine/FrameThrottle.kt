@@ -1,16 +1,33 @@
 package com.lumascan.scanner.engine
 
 /**
- * Throttles ML Kit inference passes to ~8-10 FPS (minimum [minIntervalMs] between passes)
- * to minimize CPU/thermal load and preserve battery while keeping real-time responsiveness.
+ * Adaptive frame throttle balancing ultra-low idle power (~8 FPS when no barcode bars
+ * are visible) with instant high-speed burst lock-on (~20 FPS for 1.5s) as soon as
+ * barcode edge energy is detected in the reticle.
  */
 class FrameThrottle(
-  private val minIntervalMs: Long = 100L,
+  private val idleIntervalMs: Long = 125L,
+  private val burstIntervalMs: Long = 48L,
+  private val burstDurationMs: Long = 1500L,
 ) {
   private var lastAcceptedMs: Long = -1L
+  private var burstUntilMs: Long = -1L
+
+  fun isBurstActive(nowMs: Long): Boolean = burstUntilMs > nowMs
+
+  fun notifyBarcodeSignal(hasBarcodeEdges: Boolean, nowMs: Long) {
+    if (hasBarcodeEdges) {
+      burstUntilMs = nowMs + burstDurationMs
+    }
+  }
+
+  fun clearBurst() {
+    burstUntilMs = -1L
+  }
 
   fun shouldAnalyze(nowMs: Long): Boolean {
-    if (lastAcceptedMs < 0L || (nowMs - lastAcceptedMs) >= minIntervalMs) {
+    val requiredInterval = if (isBurstActive(nowMs)) burstIntervalMs else idleIntervalMs
+    if (lastAcceptedMs < 0L || (nowMs - lastAcceptedMs) >= requiredInterval) {
       lastAcceptedMs = nowMs
       return true
     }
@@ -19,5 +36,6 @@ class FrameThrottle(
 
   fun reset() {
     lastAcceptedMs = -1L
+    burstUntilMs = -1L
   }
 }

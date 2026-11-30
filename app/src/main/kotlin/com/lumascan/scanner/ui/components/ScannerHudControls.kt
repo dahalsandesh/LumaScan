@@ -36,7 +36,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.CropFree
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
@@ -59,9 +58,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -86,7 +83,6 @@ import com.lumascan.scanner.model.CameraCapabilities
 import com.lumascan.scanner.model.ContrastMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
-import com.lumascan.scanner.model.ProductLookupState
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.model.ScannerPreferences
@@ -303,7 +299,7 @@ fun TopScannerHud(
         Text(
           text = String.format(
             Locale.US,
-            "DEV · %.1f fps · Luma %.0f · DR %d · Edges %d · EV %+d · Zoom %.1fx · %d ms%s",
+            "DEV · %.1f fps · Luma %.0f · DR %d · Edges %d · EV %+d · Zoom %.1fx · %d ms · %s",
             telemetry.fps,
             telemetry.meanLuminance,
             telemetry.dynamicRange,
@@ -311,11 +307,7 @@ fun TopScannerHud(
             telemetry.adaptiveEvSteps,
             currentZoomRatio,
             telemetry.decodeLatencyMs,
-            if (telemetry.lastLookupSource.isNotBlank()) {
-              " · ${telemetry.lastLookupSource} (${telemetry.lastLookupResolutionMs}ms)"
-            } else {
-              ""
-            },
+            if (telemetry.burstModeActive) "BURST" else "IDLE",
           ),
           style = MonoCodeStyle.copy(fontSize = 10.sp),
           color = CyanInfo,
@@ -330,11 +322,9 @@ fun TopScannerHud(
 fun FloatingScanResultCard(
   modifier: Modifier = Modifier,
   scanRecord: ScanRecord?,
-  lookupState: ProductLookupState?,
   isHoldLocked: Boolean,
   onCopy: (ScanRecord) -> Unit,
   onShare: (ScanRecord) -> Unit,
-  onEditProduct: (ScanRecord) -> Unit,
   onResumeHold: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -347,9 +337,6 @@ fun FloatingScanResultCard(
     exit = fadeOut() + slideOutVertically { it / 3 },
   ) {
     if (scanRecord != null) {
-      val activeLookup = lookupState?.takeIf { it.barcode == scanRecord.code }
-      val product = activeLookup?.product
-
       Surface(
         color = Color(0xEB151A22),
         shape = RoundedCornerShape(18.dp),
@@ -382,21 +369,6 @@ fun FloatingScanResultCard(
                   color = EmeraldLaser,
                   modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 )
-              }
-
-              if (activeLookup?.gs1Origin != null) {
-                Surface(
-                  color = SlateCard,
-                  shape = RoundedCornerShape(6.dp),
-                  border = BorderStroke(1.dp, SlateBorder),
-                ) {
-                  Text(
-                    text = "${activeLookup.gs1Origin.flagEmoji} ${activeLookup.gs1Origin.countryName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = TextPrimary,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                  )
-                }
               }
 
               if (scanRecord.decodeLatencyMs > 0L) {
@@ -452,109 +424,6 @@ fun FloatingScanResultCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
           )
-
-          if (activeLookup?.isLoading == true) {
-            LinearProgressIndicator(
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(2.dp)
-                .clip(RoundedCornerShape(1.dp)),
-              color = EmeraldLaser,
-              trackColor = SlateCard,
-            )
-          } else if (product != null) {
-            Surface(
-              color = SlateCard.copy(alpha = 0.9f),
-              shape = RoundedCornerShape(12.dp),
-              border = BorderStroke(1.dp, SlateBorder),
-            ) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Column(
-                  modifier = Modifier.weight(1f),
-                  verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                  Text(
-                    text = product.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                  val meta = listOfNotNull(
-                    product.brand.takeIf { it.isNotBlank() },
-                    product.quantity.takeIf { it.isNotBlank() },
-                    product.category.takeIf { it.isNotBlank() },
-                  ).joinToString(" · ")
-                  if (meta.isNotBlank()) {
-                    Text(
-                      text = meta,
-                      style = MaterialTheme.typography.labelSmall,
-                      color = TextSecondary,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                  Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                  ) {
-                    if (product.customNoteOrPrice.isNotBlank()) {
-                      Text(
-                        text = product.customNoteOrPrice,
-                        style = MonoCodeStyle.copy(fontSize = 11.sp),
-                        color = EmeraldLaser,
-                      )
-                    }
-                    Text(
-                      text = "${product.source} · ${activeLookup.resolutionTimeMs}ms",
-                      style = MonoCodeStyle.copy(fontSize = 10.sp),
-                      color = TextMuted,
-                    )
-                  }
-                }
-                IconButton(
-                  onClick = { onEditProduct(scanRecord) },
-                  modifier = Modifier.size(30.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = "Edit Product",
-                    tint = TextSecondary,
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
-              }
-            }
-          } else {
-            OutlinedButton(
-              onClick = { onEditProduct(scanRecord) },
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp),
-              shape = RoundedCornerShape(10.dp),
-              border = BorderStroke(1.dp, SlateBorder),
-              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Edit,
-                contentDescription = null,
-                tint = EmeraldLaser,
-                modifier = Modifier.size(15.dp),
-              )
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(
-                text = "Add Product Name",
-                style = MaterialTheme.typography.labelMedium,
-                color = EmeraldLaser,
-              )
-            }
-          }
 
           if (isHoldLocked) {
             Button(

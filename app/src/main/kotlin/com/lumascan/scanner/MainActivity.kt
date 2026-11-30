@@ -46,7 +46,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.EvMode
-import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.ui.ScannerViewModel
 import com.lumascan.scanner.ui.components.BottomControlDeck
 import com.lumascan.scanner.ui.components.CameraScannerViewport
@@ -56,7 +55,6 @@ import com.lumascan.scanner.ui.components.ReticleOverlay
 import com.lumascan.scanner.ui.components.TopScannerHud
 import com.lumascan.scanner.ui.screens.CameraPermissionScreen
 import com.lumascan.scanner.ui.screens.HistoryBottomSheet
-import com.lumascan.scanner.ui.screens.ProductEditorBottomSheet
 import com.lumascan.scanner.ui.screens.SettingsBottomSheet
 import com.lumascan.scanner.ui.theme.LumaScanTheme
 import kotlinx.coroutines.launch
@@ -187,7 +185,6 @@ private fun LumaScanRoot(
   val desiredZoomRatio by viewModel.desiredZoomRatio.collectAsStateWithLifecycle()
   val manualZoomNonce by viewModel.manualZoomNonce.collectAsStateWithLifecycle()
   val latestScan by viewModel.latestScan.collectAsStateWithLifecycle()
-  val lookupState by viewModel.productLookupState.collectAsStateWithLifecycle()
   val pulseMs by viewModel.scanPulseTimestampMs.collectAsStateWithLifecycle()
   val flashPulseNonce by viewModel.scannerFlashPulseNonce.collectAsStateWithLifecycle()
   val isHoldLocked by viewModel.isHoldLocked.collectAsStateWithLifecycle()
@@ -198,14 +195,12 @@ private fun LumaScanRoot(
   val isTorchActive by viewModel.isTorchCurrentlyActive.collectAsStateWithLifecycle()
   val historyRecords by viewModel.historyRecords.collectAsStateWithLifecycle()
   val aggregatedHistory by viewModel.aggregatedHistory.collectAsStateWithLifecycle()
-  val cachedProducts by viewModel.cachedProducts.collectAsStateWithLifecycle()
   val webhookState by viewModel.webhookState.collectAsStateWithLifecycle()
 
   var showHistorySheet by remember { mutableStateOf(false) }
   var showSettingsSheet by remember { mutableStateOf(false) }
-  var editingScanRecord by remember { mutableStateOf<ScanRecord?>(null) }
 
-  val anySheetOpen = showHistorySheet || showSettingsSheet || editingScanRecord != null
+  val anySheetOpen = showHistorySheet || showSettingsSheet
   LaunchedEffect(anySheetOpen) {
     viewModel.setSheetOpen(anySheetOpen)
   }
@@ -282,11 +277,9 @@ private fun LumaScanRoot(
     ) {
       FloatingScanResultCard(
         scanRecord = latestScan,
-        lookupState = lookupState,
         isHoldLocked = isHoldLocked,
         onCopy = { record -> copyToClipboard(context, record.code) },
         onShare = { record -> shareText(context, record.code, record.format) },
-        onEditProduct = { record -> editingScanRecord = record },
         onResumeHold = viewModel::resumeFromHold,
         onDismiss = viewModel::dismissLatestScanPill,
       )
@@ -318,7 +311,6 @@ private fun LumaScanRoot(
     HistoryBottomSheet(
       records = historyRecords,
       aggregatedItems = aggregatedHistory,
-      cachedProducts = cachedProducts,
       onDismiss = { showHistorySheet = false },
       onCopyCode = { code -> copyToClipboard(context, code) },
       onShareCode = { code, format -> shareText(context, code, format) },
@@ -356,7 +348,6 @@ private fun LumaScanRoot(
       onVibrateChanged = viewModel::toggleVibrate,
       onScanCaptureModeChanged = viewModel::setScanCaptureMode,
       onVolumeTriggerChanged = viewModel::setVolumeButtonTrigger,
-      onOfflineLookupOnlyChanged = viewModel::setOfflineLookupOnly,
       onIdleTimeoutSelected = viewModel::setIdleTimeoutSeconds,
       onAlwaysOnModeChanged = viewModel::setAlwaysOnMode,
       onWebhookConfigChanged = viewModel::updateWebhookConfig,
@@ -378,28 +369,6 @@ private fun LumaScanRoot(
       onCooldownChanged = viewModel::setDuplicateCooldownMs,
       onScannerFlashSensationChanged = viewModel::setScannerFlashSensationEnabled,
       onTelemetryOverlayChanged = viewModel::setShowTelemetryOverlay,
-    )
-  }
-
-  val recordBeingEdited = editingScanRecord
-  if (recordBeingEdited != null) {
-    val activeLookup = lookupState?.takeIf { it.barcode == recordBeingEdited.code }
-    ProductEditorBottomSheet(
-      barcode = recordBeingEdited.code,
-      gs1Origin = activeLookup?.gs1Origin,
-      existingProduct = cachedProducts[recordBeingEdited.code] ?: activeLookup?.product,
-      onDismiss = { editingScanRecord = null },
-      onSave = { name, brand, category, quantity, noteOrPrice ->
-        viewModel.saveCustomProduct(
-          barcode = recordBeingEdited.code,
-          name = name,
-          brand = brand,
-          category = category,
-          quantity = quantity,
-          noteOrPrice = noteOrPrice,
-        )
-        editingScanRecord = null
-      },
     )
   }
 }

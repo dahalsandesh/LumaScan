@@ -8,8 +8,8 @@ import kotlin.math.abs
  * resetting back toward launch zoom after an empty scene and respecting manual zoom gestures.
  */
 class AutoZoomController(
-  private val minStruggleFrames: Int = 4,
-  private val stepCooldownMs: Long = 1100L,
+  private val minStruggleFrames: Int = 3,
+  private val stepCooldownMs: Long = 950L,
   private val manualHoldMs: Long = 8000L,
   private val idleResetMs: Long = 4500L,
   private val maxAutoZoomCap: Float = 3.0f,

@@ -51,7 +51,6 @@ class ScannerPreferencesRepository(
       prefs[KEY_WEBHOOK_URL] = next.webhookUrl
       prefs[KEY_IDLE_TIMEOUT_SEC] = next.idleTimeoutSeconds
       prefs[KEY_ALWAYS_ON] = next.alwaysOnMode
-      prefs[KEY_OFFLINE_ONLY] = next.offlineLookupOnly
       prefs[KEY_VOLUME_TRIGGER] = next.volumeButtonTrigger
       prefs[KEY_TELEMETRY_OVERLAY] = next.showTelemetryOverlay
     }
@@ -79,7 +78,6 @@ class ScannerPreferencesRepository(
     webhookUrl = prefs[KEY_WEBHOOK_URL] ?: "",
     idleTimeoutSeconds = prefs[KEY_IDLE_TIMEOUT_SEC] ?: 60,
     alwaysOnMode = prefs[KEY_ALWAYS_ON] ?: false,
-    offlineLookupOnly = prefs[KEY_OFFLINE_ONLY] ?: false,
     volumeButtonTrigger = prefs[KEY_VOLUME_TRIGGER] ?: true,
     showTelemetryOverlay = prefs[KEY_TELEMETRY_OVERLAY] ?: false,
   )
@@ -109,7 +107,6 @@ class ScannerPreferencesRepository(
     private val KEY_WEBHOOK_URL = stringPreferencesKey("webhook_url")
     private val KEY_IDLE_TIMEOUT_SEC = intPreferencesKey("idle_timeout_seconds")
     private val KEY_ALWAYS_ON = booleanPreferencesKey("always_on_mode")
-    private val KEY_OFFLINE_ONLY = booleanPreferencesKey("offline_lookup_only")
     private val KEY_VOLUME_TRIGGER = booleanPreferencesKey("volume_button_trigger")
     private val KEY_TELEMETRY_OVERLAY = booleanPreferencesKey("show_telemetry_overlay")
   }

@@ -3,7 +3,6 @@ package com.lumascan.scanner.data
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.FileProvider
-import com.lumascan.scanner.model.ProductInfo
 import com.lumascan.scanner.model.ScanRecord
 import java.io.File
 import java.util.UUID
@@ -81,10 +80,7 @@ class ScanHistoryRepository(
     updateAndPersist { emptyList() }
   }
 
-  suspend fun exportCsvUri(
-    grouped: Boolean,
-    products: Map<String, ProductInfo> = emptyMap(),
-  ): Uri? = withContext(ioDispatcher) {
+  suspend fun exportCsvUri(grouped: Boolean): Uri? = withContext(ioDispatcher) {
     val current = _records.value
     if (current.isEmpty()) return@withContext null
 
@@ -92,21 +88,15 @@ class ScanHistoryRepository(
     val suffix = if (grouped) "batch" else "log"
     val file = File(exportDir, "lumascan-$suffix-${System.currentTimeMillis()}.csv")
     val csv = if (grouped) {
-      ScanHistorySerializer.toAggregatedCsv(
-        ScanHistorySerializer.aggregateByCodeAndFormat(current),
-        products,
-      )
+      ScanHistorySerializer.toAggregatedCsv(ScanHistorySerializer.aggregateByCodeAndFormat(current))
     } else {
-      ScanHistorySerializer.toCsv(current, products)
+      ScanHistorySerializer.toCsv(current)
     }
     file.writeText(csv)
     FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
   }
 
-  suspend fun exportJsonUri(
-    grouped: Boolean,
-    products: Map<String, ProductInfo> = emptyMap(),
-  ): Uri? = withContext(ioDispatcher) {
+  suspend fun exportJsonUri(grouped: Boolean): Uri? = withContext(ioDispatcher) {
     val current = _records.value
     if (current.isEmpty()) return@withContext null
 
@@ -114,10 +104,7 @@ class ScanHistoryRepository(
     val suffix = if (grouped) "batch" else "log"
     val file = File(exportDir, "lumascan-$suffix-${System.currentTimeMillis()}.json")
     val payload = if (grouped) {
-      ScanHistorySerializer.toBatchJson(
-        ScanHistorySerializer.aggregateByCodeAndFormat(current),
-        products,
-      )
+      ScanHistorySerializer.toBatchJson(ScanHistorySerializer.aggregateByCodeAndFormat(current))
     } else {
       ScanHistorySerializer.encodeRecords(current)
     }

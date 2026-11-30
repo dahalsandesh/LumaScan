@@ -9,7 +9,6 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
-import com.lumascan.scanner.data.ProductLookupRepository
 import com.lumascan.scanner.data.ScanHistoryRepository
 import com.lumascan.scanner.data.ScanHistorySerializer
 import com.lumascan.scanner.data.ScannerPreferencesRepository
@@ -25,8 +24,6 @@ import com.lumascan.scanner.model.ContrastMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.FocusRingState
-import com.lumascan.scanner.model.ProductInfo
-import com.lumascan.scanner.model.ProductLookupState
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.model.ScannerPreferences
@@ -54,7 +51,6 @@ import kotlinx.coroutines.withContext
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
   private val preferencesRepository = ScannerPreferencesRepository(application)
   private val historyRepository = ScanHistoryRepository(application)
-  private val productLookupRepository = ProductLookupRepository(application)
   private val feedbackManager = ScanFeedbackManager(application)
   private val webhookClient = ScanWebhookClient()
   private val deduplicator = ScanDeduplicator()
@@ -101,13 +97,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       initialValue = emptyList(),
     )
 
-  val cachedProducts: StateFlow<Map<String, ProductInfo>> = productLookupRepository.cachedProductsMap
-    .stateIn(
-      scope = viewModelScope,
-      started = SharingStarted.Eagerly,
-      initialValue = emptyMap(),
-    )
-
   private val _telemetry = MutableStateFlow(TelemetryState())
   val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
 
@@ -125,9 +114,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
   private val _latestScan = MutableStateFlow<ScanRecord?>(null)
   val latestScan: StateFlow<ScanRecord?> = _latestScan.asStateFlow()
-
-  private val _productLookupState = MutableStateFlow<ProductLookupState?>(null)
-  val productLookupState: StateFlow<ProductLookupState?> = _productLookupState.asStateFlow()
 
   private val _scanPulseTimestampMs = MutableStateFlow(0L)
   val scanPulseTimestampMs: StateFlow<Long> = _scanPulseTimestampMs.asStateFlow()
@@ -159,7 +145,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   val webhookState: StateFlow<WebhookDeliveryState> = webhookClient.deliveryState
 
   private var autoDismissPillJob: Job? = null
-  private var lookupJob: Job? = null
   private var lastActivityElapsedMs: Long = SystemClock.elapsedRealtime()
   private var anySheetOpen: Boolean = false
 
@@ -325,8 +310,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       _isHoldLocked.value = true
     }
 
-    triggerProductLookup(detected.code, detected.format, prefs.offlineLookupOnly)
-
     viewModelScope.launch {
       val saved = historyRepository.addScan(
         code = detected.code,
@@ -350,97 +333,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
           delay(5_500L)
           if (_latestScan.value?.id == saved.id && !_isHoldLocked.value && !anySheetOpen) {
             _latestScan.value = null
-            _productLookupState.value = null
           }
         }
       }
-    }
-  }
-
-  private fun triggerProductLookup(barcode: String, format: String, offlineOnly: Boolean) {
-    lookupJob?.cancel()
-    val gs1Origin = productLookupRepository.decodeOriginImmediate(barcode, format)
-    val eligible = ProductLookupRepository.isRetailLookupEligible(barcode, format)
-
-    lookupJob = viewModelScope.launch {
-      val cacheStartMs = SystemClock.elapsedRealtime()
-      val cached = productLookupRepository.getCachedProduct(barcode)
-      if (cached != null) {
-        val cacheMs = (SystemClock.elapsedRealtime() - cacheStartMs).coerceAtLeast(1L)
-        _productLookupState.value = ProductLookupState(
-          barcode = barcode,
-          gs1Origin = gs1Origin,
-          product = cached,
-          isLoading = false,
-          resolutionTimeMs = cacheMs,
-          fromCache = true,
-        )
-        _telemetry.value = _telemetry.value.copy(
-          lastLookupResolutionMs = cacheMs,
-          lastLookupSource = "Cache (${cached.source})",
-        )
-        return@launch
-      }
-
-      _productLookupState.value = ProductLookupState(
-        barcode = barcode,
-        gs1Origin = gs1Origin,
-        product = null,
-        isLoading = !offlineOnly && eligible,
-        resolutionTimeMs = 0L,
-        fromCache = false,
-      )
-
-      if (offlineOnly || !eligible) {
-        _telemetry.value = _telemetry.value.copy(
-          lastLookupResolutionMs = 0L,
-          lastLookupSource = if (gs1Origin != null) "GS1 Offline" else "Offline",
-        )
-        return@launch
-      }
-
-      val result = productLookupRepository.lookupOnlineFallback(barcode, format, gs1Origin)
-      if (_latestScan.value?.code == barcode || _productLookupState.value?.barcode == barcode) {
-        _productLookupState.value = result
-        _telemetry.value = _telemetry.value.copy(
-          lastLookupResolutionMs = result.resolutionTimeMs,
-          lastLookupSource = result.product?.source ?: "No API match",
-        )
-      }
-    }
-  }
-
-  fun saveCustomProduct(
-    barcode: String,
-    name: String,
-    brand: String,
-    category: String,
-    quantity: String,
-    noteOrPrice: String,
-  ) {
-    viewModelScope.launch {
-      val currentOrigin = _productLookupState.value?.takeIf { it.barcode == barcode }?.gs1Origin
-      val originLabel = currentOrigin?.let { "${it.flagEmoji} ${it.countryName}" }.orEmpty()
-      val saved = productLookupRepository.saveCustomProduct(
-        barcode = barcode,
-        name = name,
-        brand = brand,
-        category = category,
-        quantity = quantity,
-        customNoteOrPrice = noteOrPrice,
-        originCountry = originLabel,
-      )
-      if (_productLookupState.value?.barcode == barcode || _latestScan.value?.code == barcode) {
-        _productLookupState.value = ProductLookupState(
-          barcode = barcode,
-          gs1Origin = currentOrigin,
-          product = saved,
-          isLoading = false,
-          resolutionTimeMs = 1L,
-          fromCache = true,
-        )
-      }
-      _uiMessages.tryEmit("Saved \"$name\" offline")
     }
   }
 
@@ -459,7 +354,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     notifyUserActivity()
     _isHoldLocked.value = false
     _latestScan.value = null
-    _productLookupState.value = null
     deduplicator.reset()
   }
 
@@ -468,15 +362,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       resumeFromHold()
     } else {
       _latestScan.value = null
-      _productLookupState.value = null
     }
   }
 
   fun updateTelemetry(next: TelemetryState) {
-    _telemetry.value = next.copy(
-      lastLookupResolutionMs = _telemetry.value.lastLookupResolutionMs,
-      lastLookupSource = _telemetry.value.lastLookupSource,
-    )
+    _telemetry.value = next
   }
 
   fun updateTorchActive(active: Boolean) {
@@ -666,10 +556,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     if (alwaysOn) _isIdlePaused.value = false
   }
 
-  fun setOfflineLookupOnly(offlineOnly: Boolean) {
-    updatePrefs { it.copy(offlineLookupOnly = offlineOnly) }
-  }
-
   fun setVolumeButtonTrigger(enabled: Boolean) {
     updatePrefs { it.copy(volumeButtonTrigger = enabled) }
   }
@@ -717,15 +603,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     viewModelScope.launch {
       historyRepository.clearAll()
       _latestScan.value = null
-      _productLookupState.value = null
     }
   }
 
   suspend fun exportCsvUri(grouped: Boolean): Uri? =
-    historyRepository.exportCsvUri(grouped, cachedProducts.value)
+    historyRepository.exportCsvUri(grouped)
 
   suspend fun exportJsonUri(grouped: Boolean): Uri? =
-    historyRepository.exportJsonUri(grouped, cachedProducts.value)
+    historyRepository.exportJsonUri(grouped)
 
   fun effectiveEvSteps(): Int {
     val prefs = preferences.value

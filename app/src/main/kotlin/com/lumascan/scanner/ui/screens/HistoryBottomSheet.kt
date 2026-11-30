@@ -52,9 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lumascan.scanner.engine.Gs1CountryDecoder
 import com.lumascan.scanner.model.AggregatedScanItem
-import com.lumascan.scanner.model.ProductInfo
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.ui.theme.CharcoalSurface
 import com.lumascan.scanner.ui.theme.CrimsonAlert
@@ -77,7 +75,6 @@ import java.time.format.DateTimeFormatter
 fun HistoryBottomSheet(
   records: List<ScanRecord>,
   aggregatedItems: List<AggregatedScanItem>,
-  cachedProducts: Map<String, ProductInfo>,
   onDismiss: () -> Unit,
   onCopyCode: (String) -> Unit,
   onShareCode: (String, String) -> Unit,
@@ -98,23 +95,19 @@ fun HistoryBottomSheet(
     DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
   }
 
-  val filteredRecords = remember(records, searchQuery, cachedProducts) {
+  val filteredRecords = remember(records, searchQuery) {
     if (searchQuery.isBlank()) records
     else records.filter { rec ->
-      val product = cachedProducts[rec.code]
       rec.code.contains(searchQuery, ignoreCase = true) ||
-        rec.format.contains(searchQuery, ignoreCase = true) ||
-        (product?.name?.contains(searchQuery, ignoreCase = true) == true)
+        rec.format.contains(searchQuery, ignoreCase = true)
     }
   }
 
-  val filteredGroups = remember(aggregatedItems, searchQuery, cachedProducts) {
+  val filteredGroups = remember(aggregatedItems, searchQuery) {
     if (searchQuery.isBlank()) aggregatedItems
     else aggregatedItems.filter { item ->
-      val product = cachedProducts[item.code]
       item.code.contains(searchQuery, ignoreCase = true) ||
-        item.format.contains(searchQuery, ignoreCase = true) ||
-        (product?.name?.contains(searchQuery, ignoreCase = true) == true)
+        item.format.contains(searchQuery, ignoreCase = true)
     }
   }
 
@@ -287,7 +280,6 @@ fun HistoryBottomSheet(
             items(filteredGroups, key = { it.key }) { item ->
               AggregatedHistoryCard(
                 item = item,
-                product = cachedProducts[item.code],
                 formattedTime = timeFormatter.format(Instant.ofEpochMilli(item.latestTimestampMs)),
                 onCopy = { onCopyCode(item.code) },
                 onShare = { onShareCode(item.code, item.format) },
@@ -300,7 +292,6 @@ fun HistoryBottomSheet(
             items(filteredRecords, key = { it.id }) { record ->
               TimelineHistoryCard(
                 record = record,
-                product = cachedProducts[record.code],
                 formattedTime = timeFormatter.format(Instant.ofEpochMilli(record.timestampMs)),
                 onCopy = { onCopyCode(record.code) },
                 onShare = { onShareCode(record.code, record.format) },
@@ -320,7 +311,7 @@ fun HistoryBottomSheet(
       title = { Text("Clear Scan History?", color = TextPrimary) },
       text = {
         Text(
-          text = "This removes all ${records.size} locally stored scans (cached product names stay saved).",
+          text = "This removes all ${records.size} locally stored scans.",
           color = TextSecondary,
         )
       },
@@ -346,7 +337,6 @@ fun HistoryBottomSheet(
 @Composable
 private fun AggregatedHistoryCard(
   item: AggregatedScanItem,
-  product: ProductInfo?,
   formattedTime: String,
   onCopy: () -> Unit,
   onShare: () -> Unit,
@@ -354,8 +344,6 @@ private fun AggregatedHistoryCard(
   onDecrement: () -> Unit,
   onDelete: () -> Unit,
 ) {
-  val origin = remember(item.code, item.format) { Gs1CountryDecoder.decode(item.code, item.format) }
-
   Surface(
     color = SlateCard,
     shape = RoundedCornerShape(14.dp),
@@ -377,12 +365,6 @@ private fun AggregatedHistoryCard(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
           FormatBadge(item.format)
-          if (origin != null) {
-            Text(
-              text = origin.flagEmoji,
-              style = MaterialTheme.typography.labelMedium,
-            )
-          }
           Text(
             text = formattedTime,
             style = MonoCodeStyle.copy(fontSize = 11.sp),
@@ -424,30 +406,6 @@ private fun AggregatedHistoryCard(
         }
       }
 
-      if (product != null && product.name.isNotBlank()) {
-        Text(
-          text = product.name,
-          style = MaterialTheme.typography.titleMedium,
-          color = TextPrimary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        val sub = listOfNotNull(
-          product.brand.takeIf { it.isNotBlank() },
-          product.quantity.takeIf { it.isNotBlank() },
-          product.customNoteOrPrice.takeIf { it.isNotBlank() },
-        ).joinToString(" · ")
-        if (sub.isNotBlank()) {
-          Text(
-            text = sub,
-            style = MaterialTheme.typography.labelSmall,
-            color = CyanInfo,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -456,7 +414,7 @@ private fun AggregatedHistoryCard(
         Text(
           text = item.code,
           style = MonoCodeStyle.copy(fontSize = 14.sp),
-          color = if (product != null) TextSecondary else TextPrimary,
+          color = TextPrimary,
           maxLines = 2,
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f),
@@ -495,7 +453,6 @@ private fun AggregatedHistoryCard(
 @Composable
 private fun TimelineHistoryCard(
   record: ScanRecord,
-  product: ProductInfo?,
   formattedTime: String,
   onCopy: () -> Unit,
   onShare: () -> Unit,
@@ -563,20 +520,10 @@ private fun TimelineHistoryCard(
         }
       }
 
-      if (product != null && product.name.isNotBlank()) {
-        Text(
-          text = product.name,
-          style = MaterialTheme.typography.titleMedium,
-          color = TextPrimary,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-
       Text(
         text = record.code,
         style = MonoCodeStyle.copy(fontSize = 14.sp),
-        color = if (product != null) TextSecondary else TextPrimary,
+        color = TextPrimary,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
