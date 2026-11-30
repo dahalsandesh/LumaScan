@@ -3,8 +3,20 @@ package com.lumascan.scanner.model
 import kotlinx.serialization.Serializable
 
 enum class BarcodeFormatMode(val label: String, val shortLabel: String) {
-  ONE_D_AND_2D(label = "1D + 2D", shortLabel = "1D+2D"),
+  AUTO_1D_PRIORITY(label = "Auto (1D Priority)", shortLabel = "AUTO"),
   ONE_D_FAST(label = "1D Fast", shortLabel = "1D-FAST"),
+  ONE_D_AND_2D(label = "1D + 2D", shortLabel = "1D+2D"),
+}
+
+enum class ContrastMode(val label: String, val shortLabel: String) {
+  AUTO(label = "Auto Adaptive", shortLabel = "AUTO"),
+  FORCE_HIGH(label = "High Contrast", shortLabel = "HI-CON"),
+  OFF(label = "Raw Y-Plane", shortLabel = "RAW"),
+}
+
+enum class EvMode(val label: String) {
+  AUTO("Auto Anti-Glare"),
+  MANUAL("Manual EV"),
 }
 
 enum class ScanCaptureMode(val label: String, val shortLabel: String) {
@@ -85,17 +97,22 @@ data class ProductLookupState(
 )
 
 data class ScannerPreferences(
+  val developerModeEnabled: Boolean = false,
   val defaultZoomRatio: Float = 1.5f,
+  val autoZoomEnabled: Boolean = true,
   val duplicateCooldownMs: Long = 1200L,
   val flashMode: FlashMode = FlashMode.AUTO,
+  val contrastMode: ContrastMode = ContrastMode.AUTO,
   val highContrastMode: Boolean = false,
-  val monochromePreviewInHighContrast: Boolean = true,
+  val monochromePreviewInHighContrast: Boolean = false,
+  val evMode: EvMode = EvMode.AUTO,
   val antiGlareAutoEv: Boolean = true,
   val torchEvSteps: Int = -2,
   val manualEvSteps: Int = 0,
   val beepEnabled: Boolean = true,
   val vibrateEnabled: Boolean = true,
-  val barcodeFormatMode: BarcodeFormatMode = BarcodeFormatMode.ONE_D_AND_2D,
+  val scannerFlashSensationEnabled: Boolean = false,
+  val barcodeFormatMode: BarcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY,
   val scanCaptureMode: ScanCaptureMode = ScanCaptureMode.CONTINUOUS,
   val webhookEnabled: Boolean = false,
   val webhookUrl: String = "",
@@ -110,7 +127,13 @@ data class TelemetryState(
   val decodeLatencyMs: Long = 0L,
   val fps: Float = 0f,
   val meanLuminance: Float = 128f,
+  val dynamicRange: Int = 0,
+  val edgeEnergyCount: Int = 0,
   val autoTorchActive: Boolean = false,
+  val autoContrastActive: Boolean = false,
+  val autoContrastGain: Float = 1.0f,
+  val adaptiveEvSteps: Int = 0,
+  val autoZoomActive: Boolean = false,
   val lastLookupResolutionMs: Long = 0L,
   val lastLookupSource: String = "",
 )

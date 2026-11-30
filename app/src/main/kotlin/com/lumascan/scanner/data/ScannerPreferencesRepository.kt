@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lumascan.scanner.model.BarcodeFormatMode
+import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScannerPreferences
@@ -28,16 +30,21 @@ class ScannerPreferencesRepository(
     context.scannerDataStore.edit { prefs ->
       val current = readPreferences(prefs)
       val next = transform(current)
+      prefs[KEY_DEV_MODE] = next.developerModeEnabled
       prefs[KEY_DEFAULT_ZOOM] = next.defaultZoomRatio
+      prefs[KEY_AUTO_ZOOM] = next.autoZoomEnabled
       prefs[KEY_COOLDOWN_MS] = next.duplicateCooldownMs
       prefs[KEY_FLASH_MODE] = next.flashMode.name
+      prefs[KEY_CONTRAST_MODE] = next.contrastMode.name
       prefs[KEY_HIGH_CONTRAST] = next.highContrastMode
       prefs[KEY_MONO_PREVIEW] = next.monochromePreviewInHighContrast
+      prefs[KEY_EV_MODE] = next.evMode.name
       prefs[KEY_ANTI_GLARE_AUTO_EV] = next.antiGlareAutoEv
       prefs[KEY_TORCH_EV_STEPS] = next.torchEvSteps
       prefs[KEY_MANUAL_EV_STEPS] = next.manualEvSteps
       prefs[KEY_BEEP_ENABLED] = next.beepEnabled
       prefs[KEY_VIBRATE_ENABLED] = next.vibrateEnabled
+      prefs[KEY_FLASH_SENSATION] = next.scannerFlashSensationEnabled
       prefs[KEY_FORMAT_MODE] = next.barcodeFormatMode.name
       prefs[KEY_CAPTURE_MODE] = next.scanCaptureMode.name
       prefs[KEY_WEBHOOK_ENABLED] = next.webhookEnabled
@@ -51,17 +58,22 @@ class ScannerPreferencesRepository(
   }
 
   private fun readPreferences(prefs: Preferences): ScannerPreferences = ScannerPreferences(
+    developerModeEnabled = prefs[KEY_DEV_MODE] ?: false,
     defaultZoomRatio = prefs[KEY_DEFAULT_ZOOM] ?: 1.5f,
+    autoZoomEnabled = prefs[KEY_AUTO_ZOOM] ?: true,
     duplicateCooldownMs = prefs[KEY_COOLDOWN_MS] ?: 1200L,
     flashMode = parseEnum(prefs[KEY_FLASH_MODE], FlashMode.AUTO),
+    contrastMode = parseEnum(prefs[KEY_CONTRAST_MODE], ContrastMode.AUTO),
     highContrastMode = prefs[KEY_HIGH_CONTRAST] ?: false,
-    monochromePreviewInHighContrast = prefs[KEY_MONO_PREVIEW] ?: true,
+    monochromePreviewInHighContrast = prefs[KEY_MONO_PREVIEW] ?: false,
+    evMode = parseEnum(prefs[KEY_EV_MODE], EvMode.AUTO),
     antiGlareAutoEv = prefs[KEY_ANTI_GLARE_AUTO_EV] ?: true,
     torchEvSteps = prefs[KEY_TORCH_EV_STEPS] ?: -2,
     manualEvSteps = prefs[KEY_MANUAL_EV_STEPS] ?: 0,
     beepEnabled = prefs[KEY_BEEP_ENABLED] ?: true,
     vibrateEnabled = prefs[KEY_VIBRATE_ENABLED] ?: true,
-    barcodeFormatMode = parseEnum(prefs[KEY_FORMAT_MODE], BarcodeFormatMode.ONE_D_AND_2D),
+    scannerFlashSensationEnabled = prefs[KEY_FLASH_SENSATION] ?: false,
+    barcodeFormatMode = parseEnum(prefs[KEY_FORMAT_MODE], BarcodeFormatMode.AUTO_1D_PRIORITY),
     scanCaptureMode = parseEnum(prefs[KEY_CAPTURE_MODE], ScanCaptureMode.CONTINUOUS),
     webhookEnabled = prefs[KEY_WEBHOOK_ENABLED] ?: false,
     webhookUrl = prefs[KEY_WEBHOOK_URL] ?: "",
@@ -76,16 +88,21 @@ class ScannerPreferencesRepository(
     if (raw == null) fallback else runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
 
   companion object {
+    private val KEY_DEV_MODE = booleanPreferencesKey("developer_mode_enabled")
     private val KEY_DEFAULT_ZOOM = floatPreferencesKey("default_zoom_ratio")
+    private val KEY_AUTO_ZOOM = booleanPreferencesKey("auto_zoom_enabled")
     private val KEY_COOLDOWN_MS = longPreferencesKey("duplicate_cooldown_ms")
     private val KEY_FLASH_MODE = stringPreferencesKey("flash_mode")
+    private val KEY_CONTRAST_MODE = stringPreferencesKey("contrast_mode")
     private val KEY_HIGH_CONTRAST = booleanPreferencesKey("high_contrast_mode")
     private val KEY_MONO_PREVIEW = booleanPreferencesKey("monochrome_preview_in_high_contrast")
+    private val KEY_EV_MODE = stringPreferencesKey("ev_mode")
     private val KEY_ANTI_GLARE_AUTO_EV = booleanPreferencesKey("anti_glare_auto_ev")
     private val KEY_TORCH_EV_STEPS = intPreferencesKey("torch_ev_steps")
     private val KEY_MANUAL_EV_STEPS = intPreferencesKey("manual_ev_steps")
     private val KEY_BEEP_ENABLED = booleanPreferencesKey("beep_enabled")
     private val KEY_VIBRATE_ENABLED = booleanPreferencesKey("vibrate_enabled")
+    private val KEY_FLASH_SENSATION = booleanPreferencesKey("scanner_flash_sensation")
     private val KEY_FORMAT_MODE = stringPreferencesKey("barcode_format_mode")
     private val KEY_CAPTURE_MODE = stringPreferencesKey("scan_capture_mode")
     private val KEY_WEBHOOK_ENABLED = booleanPreferencesKey("webhook_enabled")

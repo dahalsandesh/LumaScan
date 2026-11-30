@@ -9,6 +9,8 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.lumascan.scanner.model.BarcodeFormatMode
+import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.TelemetryState
 import kotlin.math.hypot
@@ -23,37 +25,77 @@ class BarcodeAnalyzer(
   private val onBarcodeDetected: (DetectedBarcode) -> Unit,
   private val onTelemetryUpdated: (TelemetryState) -> Unit,
   private val onAutoTorchChanged: (Boolean) -> Unit,
+  private val onAdaptiveEvChanged: (Int) -> Unit,
+  private val onAutoZoomRequested: (Float) -> Unit,
 ) : ImageAnalysis.Analyzer {
 
   private val yPlaneProcessor = YPlaneProcessor()
   private val autoFlashController = AutoFlashController()
+  private val autoExposureController = AutoExposureController()
+  private val autoZoomController = AutoZoomController()
   private val frameThrottle = FrameThrottle(minIntervalMs = 100L)
 
   @Volatile
-  var formatMode: BarcodeFormatMode = BarcodeFormatMode.ONE_D_AND_2D
+  var formatMode: BarcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY
 
   @Volatile
-  var highContrastMode: Boolean = false
+  var contrastMode: ContrastMode = ContrastMode.AUTO
 
   @Volatile
   var flashMode: FlashMode = FlashMode.AUTO
 
   @Volatile
+  var evMode: EvMode = EvMode.AUTO
+
+  @Volatile
+  var manualEvSteps: Int = 0
+
+  @Volatile
+  var evMinIndex: Int = 0
+
+  @Volatile
+  var evMaxIndex: Int = 0
+
+  @Volatile
+  var autoZoomEnabled: Boolean = true
+
+  @Volatile
+  var currentZoomRatio: Float = 1.5f
+
+  @Volatile
+  var minZoomRatio: Float = 1.0f
+
+  @Volatile
+  var maxZoomRatio: Float = 4.0f
+
+  @Volatile
+  var defaultLaunchZoom: Float = 1.5f
+
+  @Volatile
   var isPaused: Boolean = false
 
-  // Reuse a single BarcodeScanner instance per mode so switching 1D-FAST <-> 1D+2D avoids re-init churn
+  // Reuse a single BarcodeScanner instance per mode so switching/scheduling avoids re-init churn
   private var oneDFastScanner: BarcodeScanner? = null
   private var oneDAnd2DScanner: BarcodeScanner? = null
 
+  private var analyzedFrameCount: Long = 0L
   private var lastAnalyzedTimestampNs: Long = 0L
   private var smoothedFps: Float = 0f
   private var lastTelemetryPublishMs: Long = 0L
   private var lastKnownTorchState: Boolean? = null
+  private var lastKnownEvSteps: Int? = null
 
-  fun resetAutoFlash() {
+  fun notifyManualZoom() {
+    autoZoomController.onManualZoom(SystemClock.elapsedRealtime())
+  }
+
+  fun resetControllers() {
     autoFlashController.reset()
+    autoExposureController.reset()
+    autoZoomController.reset()
     frameThrottle.reset()
     lastKnownTorchState = null
+    lastKnownEvSteps = null
   }
 
   fun close() {
@@ -86,13 +128,18 @@ class BarcodeAnalyzer(
       return
     }
 
-    val currentMode = formatMode
-    val activeScanner = getOrCreateScanner(currentMode)
-    val rotationDegrees = imageProxy.imageInfo.rotationDegrees
-    val displayRoi = when (currentMode) {
-      BarcodeFormatMode.ONE_D_FAST -> NormalizedRect.ONE_D_FAST_ROI
-      BarcodeFormatMode.ONE_D_AND_2D -> NormalizedRect.ONE_D_2D_ROI
+    val frameIdx = analyzedFrameCount++
+    val configuredMode = formatMode
+    // In AUTO_1D_PRIORITY: 2 out of 3 frames use fast 1D-only crop+decoder; every 3rd frame checks 1D+2D
+    val passUses2D = when (configuredMode) {
+      BarcodeFormatMode.ONE_D_FAST -> false
+      BarcodeFormatMode.ONE_D_AND_2D -> true
+      BarcodeFormatMode.AUTO_1D_PRIORITY -> (frameIdx % 3L) == 2L
     }
+
+    val activeScanner = if (passUses2D) getOrCreate2DScanner() else getOrCreate1DScanner()
+    val displayRoi = if (passUses2D) NormalizedRect.ONE_D_2D_ROI else NormalizedRect.ONE_D_FAST_ROI
+    val rotationDegrees = imageProxy.imageInfo.rotationDegrees
 
     val cropRect = try {
       yPlaneProcessor.computeSensorCropRect(
@@ -111,7 +158,7 @@ class BarcodeAnalyzer(
       rowStride = yPlane.rowStride,
       pixelStride = yPlane.pixelStride,
       crop = cropRect,
-      enhanceContrast = highContrastMode,
+      contrastMode = contrastMode,
     )
 
     val desiredTorch = autoFlashController.evaluate(
@@ -122,6 +169,21 @@ class BarcodeAnalyzer(
     if (lastKnownTorchState != desiredTorch) {
       lastKnownTorchState = desiredTorch
       onAutoTorchChanged(desiredTorch)
+    }
+
+    val desiredEv = autoExposureController.evaluate(
+      evMode = evMode,
+      manualEvSteps = manualEvSteps,
+      meanLuminance = processed.meanLuminance,
+      clippedHighlightRatio = processed.clippedHighlightRatio,
+      isTorchActive = desiredTorch,
+      minEv = evMinIndex,
+      maxEv = evMaxIndex,
+      nowMs = nowMs,
+    )
+    if (lastKnownEvSteps != desiredEv) {
+      lastKnownEvSteps = desiredEv
+      onAdaptiveEvChanged(desiredEv)
     }
 
     val inputImage = try {
@@ -148,12 +210,19 @@ class BarcodeAnalyzer(
       processed.height / 2.0
     }
 
+    var decodedInPass = false
     activeScanner.process(inputImage)
       .addOnSuccessListener { barcodes ->
         val decodeLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
-        val bestBarcode = selectCenterMostBarcode(barcodes, orientedCenterX, orientedCenterY)
+        val bestBarcode = selectBestBarcode(
+          barcodes = barcodes,
+          centerX = orientedCenterX,
+          centerY = orientedCenterY,
+          prefer1D = configuredMode != BarcodeFormatMode.ONE_D_AND_2D,
+        )
         val rawValue = bestBarcode?.rawValue?.takeIf { it.isNotBlank() }
         if (bestBarcode != null && rawValue != null) {
+          decodedInPass = true
           onBarcodeDetected(
             DetectedBarcode(
               code = rawValue,
@@ -165,6 +234,20 @@ class BarcodeAnalyzer(
       }
       .addOnCompleteListener {
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val nextZoom = autoZoomController.evaluate(
+          enabled = autoZoomEnabled,
+          currentZoom = currentZoomRatio,
+          minDeviceZoom = minZoomRatio,
+          maxDeviceZoom = maxZoomRatio,
+          defaultLaunchZoom = defaultLaunchZoom,
+          edgeEnergy = processed.centerEdgeEnergy,
+          decodedSuccessfully = decodedInPass,
+          nowMs = SystemClock.elapsedRealtime(),
+        )
+        if (nextZoom != null) {
+          onAutoZoomRequested(nextZoom)
+        }
+
         val publishNow = SystemClock.elapsedRealtime()
         if (publishNow - lastTelemetryPublishMs >= 160L) {
           lastTelemetryPublishMs = publishNow
@@ -173,7 +256,13 @@ class BarcodeAnalyzer(
               decodeLatencyMs = elapsedMs,
               fps = smoothedFps,
               meanLuminance = autoFlashController.smoothedLuminance.toFloat(),
+              dynamicRange = processed.dynamicRange,
+              edgeEnergyCount = processed.centerEdgeEnergy,
               autoTorchActive = desiredTorch,
+              autoContrastActive = processed.contrastApplied,
+              autoContrastGain = processed.contrastGain,
+              adaptiveEvSteps = desiredEv,
+              autoZoomActive = autoZoomEnabled && currentZoomRatio > defaultLaunchZoom + 0.15f,
             ),
           )
         }
@@ -181,31 +270,9 @@ class BarcodeAnalyzer(
       }
   }
 
-  private fun getOrCreateScanner(mode: BarcodeFormatMode): BarcodeScanner = when (mode) {
-    BarcodeFormatMode.ONE_D_FAST -> oneDFastScanner ?: buildScanner(mode).also { oneDFastScanner = it }
-    BarcodeFormatMode.ONE_D_AND_2D -> oneDAnd2DScanner ?: buildScanner(mode).also { oneDAnd2DScanner = it }
-  }
-
-  private fun selectCenterMostBarcode(
-    barcodes: List<Barcode>,
-    centerX: Double,
-    centerY: Double,
-  ): Barcode? {
-    if (barcodes.isEmpty()) return null
-    if (barcodes.size == 1) return barcodes.first()
-
-    return barcodes
-      .filter { !it.rawValue.isNullOrBlank() }
-      .minByOrNull { barcode ->
-        val box = barcode.boundingBox ?: return@minByOrNull Double.MAX_VALUE
-        hypot(box.exactCenterX() - centerX, box.exactCenterY() - centerY)
-      }
-  }
-
-  private fun buildScanner(mode: BarcodeFormatMode): BarcodeScanner {
-    val options = when (mode) {
-      // Strictly pruned to core 1D retail formats for maximum speed & thermal efficiency
-      BarcodeFormatMode.ONE_D_FAST -> BarcodeScannerOptions.Builder()
+  private fun getOrCreate1DScanner(): BarcodeScanner =
+    oneDFastScanner ?: BarcodeScanning.getClient(
+      BarcodeScannerOptions.Builder()
         .setBarcodeFormats(
           Barcode.FORMAT_EAN_13,
           Barcode.FORMAT_EAN_8,
@@ -215,9 +282,12 @@ class BarcodeAnalyzer(
           Barcode.FORMAT_CODE_39,
           Barcode.FORMAT_ITF,
         )
-        .build()
+        .build(),
+    ).also { oneDFastScanner = it }
 
-      BarcodeFormatMode.ONE_D_AND_2D -> BarcodeScannerOptions.Builder()
+  private fun getOrCreate2DScanner(): BarcodeScanner =
+    oneDAnd2DScanner ?: BarcodeScanning.getClient(
+      BarcodeScannerOptions.Builder()
         .setBarcodeFormats(
           Barcode.FORMAT_EAN_13,
           Barcode.FORMAT_EAN_8,
@@ -233,9 +303,37 @@ class BarcodeAnalyzer(
           Barcode.FORMAT_PDF417,
           Barcode.FORMAT_AZTEC,
         )
-        .build()
+        .build(),
+    ).also { oneDAnd2DScanner = it }
+
+  private fun selectBestBarcode(
+    barcodes: List<Barcode>,
+    centerX: Double,
+    centerY: Double,
+    prefer1D: Boolean,
+  ): Barcode? {
+    val valid = barcodes.filter { !it.rawValue.isNullOrBlank() }
+    if (valid.isEmpty()) return null
+    if (valid.size == 1) return valid.first()
+
+    return valid.minByOrNull { barcode ->
+      val box = barcode.boundingBox ?: return@minByOrNull Double.MAX_VALUE
+      val dist = hypot(box.exactCenterX() - centerX, box.exactCenterY() - centerY)
+      if (prefer1D && is1DRetailFormat(barcode.format)) dist * 0.35 else dist
     }
-    return BarcodeScanning.getClient(options)
+  }
+
+  private fun is1DRetailFormat(mlKitFormat: Int): Boolean = when (mlKitFormat) {
+    Barcode.FORMAT_EAN_13,
+    Barcode.FORMAT_EAN_8,
+    Barcode.FORMAT_UPC_A,
+    Barcode.FORMAT_UPC_E,
+    Barcode.FORMAT_CODE_128,
+    Barcode.FORMAT_CODE_39,
+    Barcode.FORMAT_CODE_93,
+    Barcode.FORMAT_ITF,
+    Barcode.FORMAT_CODABAR -> true
+    else -> false
   }
 
   companion object {

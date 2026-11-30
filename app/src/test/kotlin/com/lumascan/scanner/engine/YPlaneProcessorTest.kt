@@ -1,7 +1,9 @@
 package com.lumascan.scanner.engine
 
+import com.lumascan.scanner.model.ContrastMode
 import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -10,7 +12,6 @@ class YPlaneProcessorTest {
   @Test
   fun `computeSensorCropRect produces even dimensions and maps 90deg strip correctly`() {
     val processor = YPlaneProcessor()
-    // Typical 1280x720 landscape sensor rotated 90 degrees for portrait screen
     val crop = processor.computeSensorCropRect(
       frameWidth = 1280,
       frameHeight = 720,
@@ -22,9 +23,7 @@ class YPlaneProcessorTest {
     assertEquals(0, crop.height % 2)
     assertEquals(0, crop.left % 2)
     assertEquals(0, crop.top % 2)
-    // Display height strip (31%..69% = 38%) maps along sensor X (1280)
     assertTrue("Expected sensor crop width ~38% of 1280, got ${crop.width}", crop.width in 470..500)
-    // Display width (6%..94% = 88%) maps along sensor Y (720)
     assertTrue("Expected sensor crop height ~88% of 720, got ${crop.height}", crop.height in 620..650)
   }
 
@@ -46,10 +45,9 @@ class YPlaneProcessorTest {
     val processor = YPlaneProcessor()
     val width = 64
     val height = 40
-    val rowStride = 80 // padded stride > width
+    val rowStride = 80
     val buffer = ByteBuffer.allocate(rowStride * height)
 
-    // Fill ROI region with uniform luminance 100
     for (r in 0 until height) {
       for (c in 0 until width) {
         buffer.put(r * rowStride + c, 100.toByte())
@@ -62,7 +60,7 @@ class YPlaneProcessorTest {
       rowStride = rowStride,
       pixelStride = 1,
       crop = crop,
-      enhanceContrast = false,
+      contrastMode = ContrastMode.OFF,
     )
 
     assertEquals(32, result.width)
@@ -70,41 +68,61 @@ class YPlaneProcessorTest {
     val ySize = 32 * 24
     assertEquals(ySize + ySize / 2, result.nv21.size)
     assertEquals(100.0, result.meanLuminance, 0.5)
+    assertFalse(result.contrastApplied)
 
-    // Verify neutral UV chroma bytes (0x80)
     for (i in ySize until result.nv21.size) {
       assertEquals(0x80.toByte(), result.nv21[i])
     }
   }
 
   @Test
-  fun `processYPlane high contrast stretches washed-out barcode luminance while preserving neutral flat frames`() {
+  fun `auto contrast stretches dim blue-on-black barcode and bypasses already crisp scenes`() {
     val processor = YPlaneProcessor()
     val width = 64
     val height = 32
-    val washedOutBuffer = ByteBuffer.allocate(width * height)
 
-    // Alternating low-contrast gray bars (90) and off-white paper (140)
+    // Simulate very low-contrast dark blue-on-black bars (Y=25 vs Y=62 -> dynamic range 37)
+    val dimBlueBlack = ByteBuffer.allocate(width * height)
     for (r in 0 until height) {
       for (c in 0 until width) {
-        val valByte = if ((c / 4) % 2 == 0) 90 else 140
-        washedOutBuffer.put(r * width + c, valByte.toByte())
+        val valByte = if ((c / 2) % 2 == 0) 25 else 62
+        dimBlueBlack.put(r * width + c, valByte.toByte())
       }
     }
 
     val crop = SensorCropRect(0, 0, width, height)
-    val stretched = processor.processYPlane(
-      yBuffer = washedOutBuffer,
+    val autoStretched = processor.processYPlane(
+      yBuffer = dimBlueBlack,
       rowStride = width,
       pixelStride = 1,
       crop = crop,
-      enhanceContrast = true,
+      contrastMode = ContrastMode.AUTO,
     )
 
-    val darkBar = stretched.nv21[0].toInt() and 0xFF
-    val lightSpace = stretched.nv21[4].toInt() and 0xFF
-    assertTrue("Expected dark bar stretched near 0, got $darkBar", darkBar < 15)
-    assertTrue("Expected light paper stretched near 255, got $lightSpace", lightSpace > 240)
+    assertTrue("Auto mode must stretch low-DR dim barcode", autoStretched.contrastApplied)
+    assertTrue("Strong gain expected for DR<65", autoStretched.contrastGain >= 1.30f)
+    val darkBar = autoStretched.nv21[0].toInt() and 0xFF
+    val lightSpace = autoStretched.nv21[2].toInt() and 0xFF
+    assertTrue("Expected dark bar near 0, got $darkBar", darkBar < 15)
+    assertTrue("Expected light bar near 255, got $lightSpace", lightSpace > 240)
+    assertTrue("Expected high center edge energy on bars, got ${autoStretched.centerEdgeEnergy}", autoStretched.centerEdgeEnergy >= 14)
+
+    // Crisp black-on-white scene (Y=15 vs Y=230 -> DR 215): AUTO skips extra stretch to save CPU
+    val crispBars = ByteBuffer.allocate(width * height)
+    for (r in 0 until height) {
+      for (c in 0 until width) {
+        val valByte = if ((c / 4) % 2 == 0) 15 else 230
+        crispBars.put(r * width + c, valByte.toByte())
+      }
+    }
+    val crispResult = processor.processYPlane(
+      yBuffer = crispBars,
+      rowStride = width,
+      pixelStride = 1,
+      crop = crop,
+      contrastMode = ContrastMode.AUTO,
+    )
+    assertFalse("AUTO should skip stretching already crisp high-DR frame", crispResult.contrastApplied)
 
     // Flat blank frame should NOT be stretched into noise
     val flatBuffer = ByteBuffer.allocate(width * height)
@@ -116,8 +134,9 @@ class YPlaneProcessorTest {
       rowStride = width,
       pixelStride = 1,
       crop = crop,
-      enhanceContrast = true,
+      contrastMode = ContrastMode.FORCE_HIGH,
     )
+    assertFalse(flatResult.contrastApplied)
     assertEquals(120, flatResult.nv21[0].toInt() and 0xFF)
   }
 }

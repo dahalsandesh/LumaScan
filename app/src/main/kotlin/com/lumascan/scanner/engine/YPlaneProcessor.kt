@@ -1,9 +1,10 @@
 package com.lumascan.scanner.engine
 
+import com.lumascan.scanner.model.ContrastMode
 import java.nio.ByteBuffer
 import java.util.Arrays
+import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -39,13 +40,17 @@ data class ProcessedFrame(
   val width: Int,
   val height: Int,
   val meanLuminance: Double,
+  val dynamicRange: Int,
+  val clippedHighlightRatio: Double,
+  val centerEdgeEnergy: Int,
+  val contrastApplied: Boolean,
+  val contrastGain: Float,
 )
 
 /**
- * Extracts and crops raw Y (luminance) planes into grayscale NV21 buffers with optional
- * percentile histogram contrast stretching, avoiding expensive RGB conversions.
- *
- * Designed for single-thread analyzer usage with reusable scratch buffers to minimize GC churn.
+ * Extracts and crops raw Y (luminance) planes into grayscale NV21 buffers with automatic
+ * low-contrast / dim-light detection (e.g. blue-on-black or faded thermal labels) and
+ * zero per-frame heap allocations in steady state.
  */
 class YPlaneProcessor {
   private var nv21Buffer = ByteArray(0)
@@ -108,7 +113,7 @@ class YPlaneProcessor {
     rowStride: Int,
     pixelStride: Int,
     crop: SensorCropRect,
-    enhanceContrast: Boolean,
+    contrastMode: ContrastMode = ContrastMode.AUTO,
   ): ProcessedFrame {
     val cropW = crop.width
     val cropH = crop.height
@@ -117,123 +122,198 @@ class YPlaneProcessor {
 
     if (nv21Buffer.size != totalSize) {
       nv21Buffer = ByteArray(totalSize)
-      Arrays.fill(nv21Buffer, ySize, totalSize, NEUTRAL_CHROMA)
-    } else {
-      // Ensure neutral UV chroma stays 0x80
-      Arrays.fill(nv21Buffer, ySize, totalSize, NEUTRAL_CHROMA)
     }
-
-    if (enhanceContrast) {
-      Arrays.fill(histogram, 0)
-    }
+    Arrays.fill(nv21Buffer, ySize, totalSize, NEUTRAL_CHROMA)
+    Arrays.fill(histogram, 0)
 
     var luminanceSum = 0L
-    var luminanceCount = 0
-    var histSampleCount = 0
+    var sampleCount = 0
+    var clippedCount = 0
     var outIdx = 0
 
     if (pixelStride == 1) {
       for (row in 0 until cropH) {
         val srcRowOffset = (crop.top + row) * rowStride + crop.left
-        val sampleRowForLuma = (row and 3) == 0
-        val sampleRowForHist = enhanceContrast && (row and 1) == 0
+        val sampleRow = (row and 1) == 0
 
         for (col in 0 until cropW) {
           val yUnsigned = yBuffer.get(srcRowOffset + col).toInt() and 0xFF
           nv21Buffer[outIdx++] = yUnsigned.toByte()
 
-          if (sampleRowForLuma && (col and 3) == 0) {
-            luminanceSum += yUnsigned
-            luminanceCount++
-          }
-          if (sampleRowForHist && (col and 1) == 0) {
+          if (sampleRow && (col and 1) == 0) {
             histogram[yUnsigned]++
-            histSampleCount++
+            luminanceSum += yUnsigned
+            sampleCount++
+            if (yUnsigned >= HIGHLIGHT_CLIP_THRESHOLD) {
+              clippedCount++
+            }
           }
         }
       }
     } else {
       for (row in 0 until cropH) {
         val srcRowStart = (crop.top + row) * rowStride + crop.left * pixelStride
-        val sampleRowForLuma = (row and 3) == 0
-        val sampleRowForHist = enhanceContrast && (row and 1) == 0
+        val sampleRow = (row and 1) == 0
 
         for (col in 0 until cropW) {
           val yUnsigned = yBuffer.get(srcRowStart + col * pixelStride).toInt() and 0xFF
           nv21Buffer[outIdx++] = yUnsigned.toByte()
 
-          if (sampleRowForLuma && (col and 3) == 0) {
-            luminanceSum += yUnsigned
-            luminanceCount++
-          }
-          if (sampleRowForHist && (col and 1) == 0) {
+          if (sampleRow && (col and 1) == 0) {
             histogram[yUnsigned]++
-            histSampleCount++
+            luminanceSum += yUnsigned
+            sampleCount++
+            if (yUnsigned >= HIGHLIGHT_CLIP_THRESHOLD) {
+              clippedCount++
+            }
           }
         }
       }
     }
 
-    val meanLuminance = if (luminanceCount > 0) {
-      luminanceSum.toDouble() / luminanceCount.toDouble()
+    val meanLuminance = if (sampleCount > 0) {
+      luminanceSum.toDouble() / sampleCount.toDouble()
     } else {
       128.0
     }
-
-    if (enhanceContrast && histSampleCount > 0) {
-      applyContrastStretch(ySize = ySize, totalHistSamples = histSampleCount)
+    val clippedRatio = if (sampleCount > 0) {
+      clippedCount.toDouble() / sampleCount.toDouble()
+    } else {
+      0.0
     }
+
+    // Compute percentiles (2%, 5%, 95%, 98%) from sampled histogram
+    var p02 = 0
+    var p05 = 0
+    var p95 = 255
+    var p98 = 255
+    if (sampleCount > 0) {
+      val t02 = (sampleCount * 0.02).toInt()
+      val t05 = (sampleCount * 0.05).toInt()
+      val t95 = (sampleCount * 0.95).toInt()
+      val t98 = (sampleCount * 0.98).toInt()
+      var cumulative = 0
+      var got02 = false
+      var got05 = false
+      var got95 = false
+
+      for (bin in 0..255) {
+        cumulative += histogram[bin]
+        if (!got02 && cumulative >= t02) {
+          p02 = bin; got02 = true
+        }
+        if (!got05 && cumulative >= t05) {
+          p05 = bin; got05 = true
+        }
+        if (!got95 && cumulative >= t95) {
+          p95 = bin; got95 = true
+        }
+        if (cumulative >= t98) {
+          p98 = bin
+          break
+        }
+      }
+    }
+
+    val dynamicRange = (p95 - p05).coerceAtLeast(0)
+
+    // Decide whether and how strongly to contrast-stretch
+    val stretchGain = when (contrastMode) {
+      ContrastMode.OFF -> 0f
+      ContrastMode.FORCE_HIGH -> 1.25f
+      ContrastMode.AUTO -> when {
+        // Very low dynamic range (e.g., dark blue-on-black, faded thermal receipt)
+        dynamicRange < 65 -> 1.35f
+        // Dim light or moderately compressed barcode contrast
+        dynamicRange < 115 || meanLuminance < 82.0 -> 1.18f
+        // Already crisp high-contrast black-on-white scene: skip unnecessary stretch
+        else -> 0f
+      }
+    }
+
+    var contrastApplied = false
+    if (stretchGain > 0f) {
+      contrastApplied = applyContrastStretch(
+        ySize = ySize,
+        lowClip = p02,
+        highClip = p98,
+        boostGain = stretchGain,
+      )
+    }
+
+    // Measure high-frequency bar transitions across center crosshairs AFTER any contrast stretch
+    val centerEdgeEnergy = measureCenterEdgeEnergy(cropW, cropH)
 
     return ProcessedFrame(
       nv21 = nv21Buffer,
       width = cropW,
       height = cropH,
       meanLuminance = meanLuminance,
+      dynamicRange = dynamicRange,
+      clippedHighlightRatio = clippedRatio,
+      centerEdgeEnergy = centerEdgeEnergy,
+      contrastApplied = contrastApplied,
+      contrastGain = if (contrastApplied) stretchGain else 1.0f,
     )
   }
 
-  private fun applyContrastStretch(ySize: Int, totalHistSamples: Int) {
-    val lowTarget = (totalHistSamples * 0.02).toInt()
-    val highTarget = (totalHistSamples * 0.98).toInt()
-
-    var cumulative = 0
-    var lowClip = 0
-    var highClip = 255
-    var foundLow = false
-
-    for (bin in 0..255) {
-      cumulative += histogram[bin]
-      if (!foundLow && cumulative >= lowTarget) {
-        lowClip = bin
-        foundLow = true
-      }
-      if (cumulative >= highTarget) {
-        highClip = bin
-        break
-      }
-    }
-
+  private fun applyContrastStretch(
+    ySize: Int,
+    lowClip: Int,
+    highClip: Int,
+    boostGain: Float,
+  ): Boolean {
     val span = highClip - lowClip
     if (span < MIN_STRETCH_SPAN) {
-      return
+      return false
     }
 
     val invSpan = 255.0f / span.toFloat()
     for (v in 0..255) {
       val linear = ((v - lowClip) * invSpan).coerceIn(0f, 255f)
-      // Gentle S-boost around midpoint 128 to sharpen dark bars vs bright paper
-      val boosted = (128f + (linear - 128f) * CONTRAST_BOOST).roundToInt().coerceIn(0, 255)
+      val boosted = (128f + (linear - 128f) * boostGain).roundToInt().coerceIn(0, 255)
       lut[v] = boosted.toByte()
     }
 
     for (i in 0 until ySize) {
       nv21Buffer[i] = lut[nv21Buffer[i].toInt() and 0xFF]
     }
+    return true
+  }
+
+  private fun measureCenterEdgeEnergy(width: Int, height: Int): Int {
+    if (width < 12 || height < 12) return 0
+    var horizEdges = 0
+    val midRow = (height / 2) * width
+    var c = 2
+    while (c < width) {
+      val a = nv21Buffer[midRow + c].toInt() and 0xFF
+      val b = nv21Buffer[midRow + c - 2].toInt() and 0xFF
+      if (abs(a - b) >= EDGE_DELTA_THRESHOLD) {
+        horizEdges++
+      }
+      c += 2
+    }
+
+    var vertEdges = 0
+    val midCol = width / 2
+    var r = 2
+    while (r < height) {
+      val a = nv21Buffer[r * width + midCol].toInt() and 0xFF
+      val b = nv21Buffer[(r - 2) * width + midCol].toInt() and 0xFF
+      if (abs(a - b) >= EDGE_DELTA_THRESHOLD) {
+        vertEdges++
+      }
+      r += 2
+    }
+
+    return max(horizEdges, vertEdges)
   }
 
   companion object {
     private const val NEUTRAL_CHROMA = 0x80.toByte()
     private const val MIN_STRETCH_SPAN = 18
-    private const val CONTRAST_BOOST = 1.15f
+    private const val HIGHLIGHT_CLIP_THRESHOLD = 245
+    private const val EDGE_DELTA_THRESHOLD = 26
   }
 }
