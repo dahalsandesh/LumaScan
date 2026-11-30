@@ -8,34 +8,32 @@ Built to make ordinary budget and mid-range phones scan glossy, curved, distant,
 
 ## Install on Android
 
-1. Download **`LumaScan-v0.3.0.apk`** from **[Releases](https://github.com/dahalsandesh/LumaScan/releases/tag/v0.3.0)**.
+1. Download **`LumaScan-v0.4.0.apk`** from **[Releases](https://github.com/dahalsandesh/LumaScan/releases/tag/v0.4.0)**.
 2. Open the `.apk` on your phone (allow **Install unknown apps** if Android asks).
-3. Grant Camera permission and start scanning — the barcode model runs 100% offline on the device.
+3. Grant Camera permission and start scanning — the barcode engine runs 100% offline on the device.
 
 ---
 
 ## Where LumaScan Fits Best
 
 - **Retail Billing & POS Counters:** Pair a phone over local Wi-Fi in one scan (`Settings -> Scan Pairing QR`) and stream scanned barcodes straight into your billing terminal.
-- **Warehouse & Stock Inventory:** Switch History to **Batch / Inventory Count** to tally quantities (`×1`, `×2`, `×3`...) and export `CSV` or `JSON` into Excel or your ERP.
-- **Grocery, Pharmacy & Small Shops:** Offline GS1 prefix lookup identifies country of origin immediately; unknown local SKUs can be saved once with name, category, and price/shelf note for instant offline lookup next time.
-- **Bookstores & Libraries:** `978` / `979` ISBN-13 barcodes automatically resolve book title, publisher, and page count via Open Library.
-- **Receiving Docks & Field Delivery:** Auto-zoom helps read labels further away, auto-contrast handles faded thermal stickers, and physical Volume buttons work as a quick scan trigger in Hold mode.
+- **Warehouse & Stock Inventory:** Switch History to **Batch / Inventory Count** to tally quantities (`×1`, `×2`, `×3`...) and export `CSV` or `JSON` into Excel, an ERP, or a dedicated inventory backend.
+- **Receiving Docks & Field Delivery:** Auto-zoom helps read labels further away, auto-contrast handles faded thermal stickers or dark prints, and physical Volume buttons work as a quick trigger in Hold mode.
+- **Embeddable Scanner Component:** Focused purely on fast, deterministic barcode capture (`code`, `format`, `timestamp`, `decodeLatencyMs`) with zero product-lookup bloat.
 
 ---
 
 ## How It Works Under the Hood
 
-Most phone scanners stall because they convert full 4K camera frames to color Bitmaps every frame. LumaScan reads only the grayscale luminance channel (`Y` plane), adapts automatically to lighting and label distance, and keeps battery draw low:
+Most phone scanners waste battery converting full 4K color frames every pass. LumaScan reads only the grayscale luminance (`Y`) channel, stays lightweight (`~8 FPS`) until barcode edges hit the reticle, then drops into a crisp burst window (`~20 FPS`) until decoded:
 
 ```mermaid
 flowchart LR
-    Cam["CameraX <=720p YUV_420_888"] --> Throttle["100ms Throttle (<=10 FPS)"]
+    Cam["CameraX <=720p YUV_420_888"] --> Throttle["Adaptive Throttle (8 FPS Idle -> 20 FPS Burst)"]
     Throttle --> YPlane["Y-Plane ROI Crop + Edge & Luma Metrics"]
     YPlane --> Adapt["Auto-Contrast / Auto-EV / Auto-Flash / Auto-Zoom"]
-    Adapt --> MLKit["Bundled ML Kit (2:1 1D-Priority / 2D)"]
-    MLKit --> Cache["0ms GS1 Origin + Room Cache (+ Free API Fallback)"]
-    MLKit --> Out["History Batch Count / CSV & JSON / Wi-Fi POS Push"]
+    Adapt --> MLKit["Bundled ML Kit Offline (2:1 1D-Priority / 2D)"]
+    MLKit --> Out["Hold / Batch Count / CSV & JSON / Wi-Fi POS Push"]
 ```
 
 ### Automatic by Default, Developer Controls When Needed

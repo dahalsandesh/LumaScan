@@ -1,18 +1,15 @@
-name: Build & Release LumaScan APK
+name: Release APK
 
 on:
   push:
-    branches: [ main ]
     tags: [ 'v*' ]
-  pull_request:
-    branches: [ main ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  release-apk:
     runs-on: ubuntu-latest
 
     steps:
@@ -112,7 +109,9 @@ jobs:
             Installable Android release build of **LumaScan ${{ github.ref_name }}** (`com.lumascan.scanner`).
 
             ### Highlights
-            - **Auto-Adaptive Vision:** Automatically adjusts Y-plane contrast (e.g. faint or dark blue-on-black prints), exposure against LED glare, distant barcode zoom, and 1D retail format priority without cluttering the screen.
-            - **Clean Everyday UI + Developer Mode:** Simple 4-control scanner deck by default; toggle **Developer & Advanced Settings** for manual overrides, telemetry, and trial laser-flash pulse.
-            - **Offline-First & ERP Ready:** Instant GS1 country origin, local Room product cache, free API fallback, Batch/Inventory Count (`CSV` / `JSON` export), Gallery scan, Volume trigger, and 1-tap Desktop QR pairing.
+            - **Fixed Release Launch Crash:** Preserved Firebase/ML Kit `ComponentRegistrar` constructors under R8 Full Mode shrinking so minified release builds launch reliably.
+            - **Lean High-Speed Engine:** Removed Room DB, GS1 origin lookup, and online product API calls for minimal battery/memory footprint and pure 1D/2D scan speed (`8 FPS` idle -> automatic `~20 FPS` burst lock-on when barcode bars enter the reticle).
+            - **Auto-Adaptive Vision:** Automatically adjusts Y-plane contrast, anti-glare EV, distant zoom, auto-torch, and 1D retail format priority.
+            - **Clean Everyday UI + Developer Mode:** Simple daily scanner deck by default; toggle **Developer & Advanced Settings** for manual overrides, live telemetry, and trial laser-flash pulse.
+            - **Inventory & POS Integration Ready:** Batch/Inventory Count (`CSV` / `JSON` export), Gallery scan, Volume trigger, and 1-tap Desktop QR pairing.
           files: build-artifacts/*.apk
