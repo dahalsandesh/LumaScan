@@ -15,4 +15,7 @@ build/
 .externalNativeBuild/
 .cxx/
 dist/*.apk
+__pycache__/
+*.pyc
+
 
