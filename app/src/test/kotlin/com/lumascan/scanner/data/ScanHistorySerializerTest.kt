@@ -1,5 +1,6 @@
 package com.lumascan.scanner.data
 
+import com.lumascan.scanner.model.ProductInfo
 import com.lumascan.scanner.model.ScanRecord
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
@@ -37,13 +38,30 @@ class ScanHistorySerializerTest {
   }
 
   @Test
-  fun `toCsv properly escapes quotes and commas`() {
+  fun `toCsv and toBatchJson include product enrichment and escape CSV fields`() {
     val records = listOf(
       ScanRecord("1", """ITEM,"A",10""", "QR", 1732980000000L, 15L),
+      ScanRecord("2", "8901234567890", "EAN-13", 1732980005000L, 12L),
+      ScanRecord("3", "8901234567890", "EAN-13", 1732980009000L, 11L),
+    )
+    val products = mapOf(
+      "8901234567890" to ProductInfo(
+        barcode = "8901234567890",
+        name = "Masala Tea 250g",
+        brand = "Himalayan Leaf",
+        originCountry = "🇮🇳 India",
+        customNoteOrPrice = "Rs. 220",
+      ),
     )
 
-    val csv = ScanHistorySerializer.toCsv(records, ZoneOffset.UTC)
-    assertTrue(csv.contains("timestamp_iso,timestamp_ms,format,code,decode_latency_ms"))
+    val csv = ScanHistorySerializer.toCsv(records, products, ZoneOffset.UTC)
     assertTrue(csv.contains(""""ITEM,""A"",10""""))
+    assertTrue(csv.contains("Masala Tea 250g"))
+
+    val aggregated = ScanHistorySerializer.aggregateByCodeAndFormat(records)
+    val batchJson = ScanHistorySerializer.toBatchJson(aggregated, products)
+    assertTrue(batchJson.contains("Masala Tea 250g"))
+    assertTrue(batchJson.contains("Rs. 220"))
+    assertTrue(batchJson.contains(""""quantity": 2"""))
   }
 }

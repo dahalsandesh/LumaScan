@@ -22,43 +22,11 @@ private val Context.scannerDataStore: DataStore<Preferences> by preferencesDataS
 class ScannerPreferencesRepository(
   private val context: Context,
 ) {
-  val preferencesFlow: Flow<ScannerPreferences> = context.scannerDataStore.data.map { prefs ->
-    ScannerPreferences(
-      defaultZoomRatio = prefs[KEY_DEFAULT_ZOOM] ?: 1.5f,
-      duplicateCooldownMs = prefs[KEY_COOLDOWN_MS] ?: 1200L,
-      flashMode = parseEnum(prefs[KEY_FLASH_MODE], FlashMode.AUTO),
-      highContrastMode = prefs[KEY_HIGH_CONTRAST] ?: false,
-      monochromePreviewInHighContrast = prefs[KEY_MONO_PREVIEW] ?: true,
-      antiGlareAutoEv = prefs[KEY_ANTI_GLARE_AUTO_EV] ?: true,
-      torchEvSteps = prefs[KEY_TORCH_EV_STEPS] ?: -2,
-      manualEvSteps = prefs[KEY_MANUAL_EV_STEPS] ?: 0,
-      beepEnabled = prefs[KEY_BEEP_ENABLED] ?: true,
-      vibrateEnabled = prefs[KEY_VIBRATE_ENABLED] ?: true,
-      barcodeFormatMode = parseEnum(prefs[KEY_FORMAT_MODE], BarcodeFormatMode.ONE_D_AND_2D),
-      scanCaptureMode = parseEnum(prefs[KEY_CAPTURE_MODE], ScanCaptureMode.CONTINUOUS),
-      webhookEnabled = prefs[KEY_WEBHOOK_ENABLED] ?: false,
-      webhookUrl = prefs[KEY_WEBHOOK_URL] ?: "",
-    )
-  }
+  val preferencesFlow: Flow<ScannerPreferences> = context.scannerDataStore.data.map(::readPreferences)
 
   suspend fun update(transform: (ScannerPreferences) -> ScannerPreferences) {
     context.scannerDataStore.edit { prefs ->
-      val current = ScannerPreferences(
-        defaultZoomRatio = prefs[KEY_DEFAULT_ZOOM] ?: 1.5f,
-        duplicateCooldownMs = prefs[KEY_COOLDOWN_MS] ?: 1200L,
-        flashMode = parseEnum(prefs[KEY_FLASH_MODE], FlashMode.AUTO),
-        highContrastMode = prefs[KEY_HIGH_CONTRAST] ?: false,
-        monochromePreviewInHighContrast = prefs[KEY_MONO_PREVIEW] ?: true,
-        antiGlareAutoEv = prefs[KEY_ANTI_GLARE_AUTO_EV] ?: true,
-        torchEvSteps = prefs[KEY_TORCH_EV_STEPS] ?: -2,
-        manualEvSteps = prefs[KEY_MANUAL_EV_STEPS] ?: 0,
-        beepEnabled = prefs[KEY_BEEP_ENABLED] ?: true,
-        vibrateEnabled = prefs[KEY_VIBRATE_ENABLED] ?: true,
-        barcodeFormatMode = parseEnum(prefs[KEY_FORMAT_MODE], BarcodeFormatMode.ONE_D_AND_2D),
-        scanCaptureMode = parseEnum(prefs[KEY_CAPTURE_MODE], ScanCaptureMode.CONTINUOUS),
-        webhookEnabled = prefs[KEY_WEBHOOK_ENABLED] ?: false,
-        webhookUrl = prefs[KEY_WEBHOOK_URL] ?: "",
-      )
+      val current = readPreferences(prefs)
       val next = transform(current)
       prefs[KEY_DEFAULT_ZOOM] = next.defaultZoomRatio
       prefs[KEY_COOLDOWN_MS] = next.duplicateCooldownMs
@@ -74,8 +42,35 @@ class ScannerPreferencesRepository(
       prefs[KEY_CAPTURE_MODE] = next.scanCaptureMode.name
       prefs[KEY_WEBHOOK_ENABLED] = next.webhookEnabled
       prefs[KEY_WEBHOOK_URL] = next.webhookUrl
+      prefs[KEY_IDLE_TIMEOUT_SEC] = next.idleTimeoutSeconds
+      prefs[KEY_ALWAYS_ON] = next.alwaysOnMode
+      prefs[KEY_OFFLINE_ONLY] = next.offlineLookupOnly
+      prefs[KEY_VOLUME_TRIGGER] = next.volumeButtonTrigger
+      prefs[KEY_TELEMETRY_OVERLAY] = next.showTelemetryOverlay
     }
   }
+
+  private fun readPreferences(prefs: Preferences): ScannerPreferences = ScannerPreferences(
+    defaultZoomRatio = prefs[KEY_DEFAULT_ZOOM] ?: 1.5f,
+    duplicateCooldownMs = prefs[KEY_COOLDOWN_MS] ?: 1200L,
+    flashMode = parseEnum(prefs[KEY_FLASH_MODE], FlashMode.AUTO),
+    highContrastMode = prefs[KEY_HIGH_CONTRAST] ?: false,
+    monochromePreviewInHighContrast = prefs[KEY_MONO_PREVIEW] ?: true,
+    antiGlareAutoEv = prefs[KEY_ANTI_GLARE_AUTO_EV] ?: true,
+    torchEvSteps = prefs[KEY_TORCH_EV_STEPS] ?: -2,
+    manualEvSteps = prefs[KEY_MANUAL_EV_STEPS] ?: 0,
+    beepEnabled = prefs[KEY_BEEP_ENABLED] ?: true,
+    vibrateEnabled = prefs[KEY_VIBRATE_ENABLED] ?: true,
+    barcodeFormatMode = parseEnum(prefs[KEY_FORMAT_MODE], BarcodeFormatMode.ONE_D_AND_2D),
+    scanCaptureMode = parseEnum(prefs[KEY_CAPTURE_MODE], ScanCaptureMode.CONTINUOUS),
+    webhookEnabled = prefs[KEY_WEBHOOK_ENABLED] ?: false,
+    webhookUrl = prefs[KEY_WEBHOOK_URL] ?: "",
+    idleTimeoutSeconds = prefs[KEY_IDLE_TIMEOUT_SEC] ?: 60,
+    alwaysOnMode = prefs[KEY_ALWAYS_ON] ?: false,
+    offlineLookupOnly = prefs[KEY_OFFLINE_ONLY] ?: false,
+    volumeButtonTrigger = prefs[KEY_VOLUME_TRIGGER] ?: true,
+    showTelemetryOverlay = prefs[KEY_TELEMETRY_OVERLAY] ?: false,
+  )
 
   private inline fun <reified T : Enum<T>> parseEnum(raw: String?, fallback: T): T =
     if (raw == null) fallback else runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)
@@ -95,5 +90,10 @@ class ScannerPreferencesRepository(
     private val KEY_CAPTURE_MODE = stringPreferencesKey("scan_capture_mode")
     private val KEY_WEBHOOK_ENABLED = booleanPreferencesKey("webhook_enabled")
     private val KEY_WEBHOOK_URL = stringPreferencesKey("webhook_url")
+    private val KEY_IDLE_TIMEOUT_SEC = intPreferencesKey("idle_timeout_seconds")
+    private val KEY_ALWAYS_ON = booleanPreferencesKey("always_on_mode")
+    private val KEY_OFFLINE_ONLY = booleanPreferencesKey("offline_lookup_only")
+    private val KEY_VOLUME_TRIGGER = booleanPreferencesKey("volume_button_trigger")
+    private val KEY_TELEMETRY_OVERLAY = booleanPreferencesKey("show_telemetry_overlay")
   }
 }

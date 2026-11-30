@@ -44,6 +44,46 @@ data class AggregatedScanItem(
   val lastDecodeLatencyMs: Long,
 )
 
+@Serializable
+data class ExportedBatchItem(
+  val code: String,
+  val format: String,
+  val quantity: Int,
+  val latestTimestampMs: Long,
+  val lastDecodeLatencyMs: Long,
+  val productName: String = "",
+  val brand: String = "",
+  val category: String = "",
+  val originCountry: String = "",
+  val customNoteOrPrice: String = "",
+)
+
+data class Gs1Origin(
+  val countryName: String,
+  val flagEmoji: String,
+)
+
+data class ProductInfo(
+  val barcode: String,
+  val name: String,
+  val brand: String = "",
+  val category: String = "",
+  val quantity: String = "",
+  val originCountry: String = "",
+  val imageUrl: String = "",
+  val customNoteOrPrice: String = "",
+  val source: String = "",
+)
+
+data class ProductLookupState(
+  val barcode: String = "",
+  val gs1Origin: Gs1Origin? = null,
+  val product: ProductInfo? = null,
+  val isLoading: Boolean = false,
+  val resolutionTimeMs: Long = 0L,
+  val fromCache: Boolean = false,
+)
+
 data class ScannerPreferences(
   val defaultZoomRatio: Float = 1.5f,
   val duplicateCooldownMs: Long = 1200L,
@@ -59,6 +99,11 @@ data class ScannerPreferences(
   val scanCaptureMode: ScanCaptureMode = ScanCaptureMode.CONTINUOUS,
   val webhookEnabled: Boolean = false,
   val webhookUrl: String = "",
+  val idleTimeoutSeconds: Int = 60,
+  val alwaysOnMode: Boolean = false,
+  val offlineLookupOnly: Boolean = false,
+  val volumeButtonTrigger: Boolean = true,
+  val showTelemetryOverlay: Boolean = false,
 )
 
 data class TelemetryState(
@@ -66,6 +111,8 @@ data class TelemetryState(
   val fps: Float = 0f,
   val meanLuminance: Float = 128f,
   val autoTorchActive: Boolean = false,
+  val lastLookupResolutionMs: Long = 0L,
+  val lastLookupSource: String = "",
 )
 
 data class CameraCapabilities(
