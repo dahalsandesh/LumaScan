@@ -1,5 +1,6 @@
 package com.lumascan.scanner.data
 
+import com.lumascan.scanner.model.MappedItem
 import com.lumascan.scanner.model.ScanRecord
 import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
@@ -37,23 +38,35 @@ class ScanHistorySerializerTest {
   }
 
   @Test
-  fun `toCsv and toBatchJson export scan fields and escape CSV fields`() {
+  fun `toCsv and toBatchJson include mapped item details and escape CSV fields`() {
     val records = listOf(
       ScanRecord("1", """ITEM,"A",10""", "QR", 1732980000000L, 15L),
       ScanRecord("2", "8901234567890", "EAN-13", 1732980005000L, 12L),
       ScanRecord("3", "8901234567890", "EAN-13", 1732980009000L, 11L),
     )
+    val mapped = mapOf(
+      "8901234567890" to MappedItem(
+        code = "8901234567890",
+        name = "Green Tea, 250g",
+        categoryOrSku = "TEA-01",
+        unitOrPrice = "Rs. 220",
+        notes = "Rack A2",
+      ),
+    )
 
-    val csv = ScanHistorySerializer.toCsv(records, ZoneOffset.UTC)
+    val csv = ScanHistorySerializer.toCsv(records, mapped, ZoneOffset.UTC)
     assertTrue(csv.contains(""""ITEM,""A"",10""""))
-    assertTrue(csv.contains("8901234567890"))
+    assertTrue(csv.contains(""""Green Tea, 250g""""))
+    assertTrue(csv.contains("TEA-01"))
 
     val aggregated = ScanHistorySerializer.aggregateByCodeAndFormat(records)
-    val aggregatedCsv = ScanHistorySerializer.toAggregatedCsv(aggregated, ZoneOffset.UTC)
-    assertTrue(aggregatedCsv.contains("8901234567890"))
+    val aggregatedCsv = ScanHistorySerializer.toAggregatedCsv(aggregated, mapped, ZoneOffset.UTC)
+    assertTrue(aggregatedCsv.contains("Rack A2"))
+    assertTrue(aggregatedCsv.contains("8901234567890,EAN-13,2"))
 
-    val batchJson = ScanHistorySerializer.toBatchJson(aggregated)
-    assertTrue(batchJson.contains("8901234567890"))
+    val batchJson = ScanHistorySerializer.toBatchJson(aggregated, mapped)
+    assertTrue(batchJson.contains("Green Tea, 250g"))
+    assertTrue(batchJson.contains("Rs. 220"))
     assertTrue(batchJson.contains(""""quantity": 2"""))
   }
 }

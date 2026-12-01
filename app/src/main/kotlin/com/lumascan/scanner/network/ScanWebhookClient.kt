@@ -1,5 +1,6 @@
 package com.lumascan.scanner.network
 
+import com.lumascan.scanner.model.MappedItem
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.model.WebhookDeliveryState
 import com.lumascan.scanner.model.WebhookPayload
@@ -39,7 +40,12 @@ class ScanWebhookClient {
   private var activeWebSocket: WebSocket? = null
   private var activeWsUrl: String? = null
 
-  fun forwardScan(enabled: Boolean, rawUrl: String, record: ScanRecord) {
+  fun forwardScan(
+    enabled: Boolean,
+    rawUrl: String,
+    record: ScanRecord,
+    mappedItem: MappedItem? = null,
+  ) {
     if (!enabled) {
       closeWebSocketIfAny()
       _deliveryState.value = WebhookDeliveryState(WebhookStatus.IDLE, "Disabled")
@@ -57,6 +63,9 @@ class ScanWebhookClient {
         format = record.format,
         timestamp = record.timestampMs,
         latencyMs = record.decodeLatencyMs,
+        itemName = mappedItem?.name.orEmpty(),
+        categoryOrSku = mappedItem?.categoryOrSku.orEmpty(),
+        unitOrPrice = mappedItem?.unitOrPrice.orEmpty(),
       ),
     )
 

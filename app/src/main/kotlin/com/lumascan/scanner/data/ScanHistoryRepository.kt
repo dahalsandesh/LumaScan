@@ -1,10 +1,17 @@
 package com.lumascan.scanner.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.lumascan.scanner.model.MappedItem
 import com.lumascan.scanner.model.ScanRecord
 import java.io.File
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -15,12 +22,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+data class ExportedDownloadResult(
+  val uri: Uri?,
+  val fileName: String,
+  val displayLocation: String,
+)
+
 class ScanHistoryRepository(
   private val context: Context,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
   private val historyFile = File(context.filesDir, "scan_history.json")
   private val writeMutex = Mutex()
+  private val fileStampFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
   private val _records = MutableStateFlow<List<ScanRecord>>(emptyList())
   val records: StateFlow<List<ScanRecord>> = _records.asStateFlow()
@@ -80,34 +94,101 @@ class ScanHistoryRepository(
     updateAndPersist { emptyList() }
   }
 
-  suspend fun exportCsvUri(grouped: Boolean): Uri? = withContext(ioDispatcher) {
+  fun buildExportPayload(
+    isCsv: Boolean,
+    grouped: Boolean,
+    mappedItems: Map<String, MappedItem>,
+  ): Pair<String, String>? {
     val current = _records.value
-    if (current.isEmpty()) return@withContext null
+    if (current.isEmpty()) return null
 
-    val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-    val suffix = if (grouped) "batch" else "log"
-    val file = File(exportDir, "lumascan-$suffix-${System.currentTimeMillis()}.csv")
-    val csv = if (grouped) {
-      ScanHistorySerializer.toAggregatedCsv(ScanHistorySerializer.aggregateByCodeAndFormat(current))
+    val stamp = LocalDateTime.now().format(fileStampFormatter)
+    val kind = if (grouped) "inventory" else "log"
+    return if (isCsv) {
+      val content = if (grouped) {
+        ScanHistorySerializer.toAggregatedCsv(
+          items = ScanHistorySerializer.aggregateByCodeAndFormat(current),
+          mappedItems = mappedItems,
+        )
+      } else {
+        ScanHistorySerializer.toCsv(current, mappedItems)
+      }
+      "lumascan-$kind-$stamp.csv" to content
     } else {
-      ScanHistorySerializer.toCsv(current)
+      val content = if (grouped) {
+        ScanHistorySerializer.toBatchJson(
+          items = ScanHistorySerializer.aggregateByCodeAndFormat(current),
+          mappedItems = mappedItems,
+        )
+      } else {
+        ScanHistorySerializer.encodeRecords(current)
+      }
+      "lumascan-$kind-$stamp.json" to content
     }
+  }
+
+  /**
+   * Saves CSV or JSON directly into Android's public `Downloads/LumaScan/` folder on API 29+.
+   * Returns null Uri on API < 29 so the UI can fall back to the system Save picker (`CreateDocument`).
+   */
+  suspend fun saveToPublicDownloads(
+    isCsv: Boolean,
+    grouped: Boolean,
+    mappedItems: Map<String, MappedItem>,
+  ): ExportedDownloadResult? = withContext(ioDispatcher) {
+    val (fileName, payload) = buildExportPayload(isCsv, grouped, mappedItems) ?: return@withContext null
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      return@withContext ExportedDownloadResult(uri = null, fileName = fileName, displayLocation = "")
+    }
+
+    val mimeType = if (isCsv) "text/csv" else "application/json"
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+      put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+      put(MediaStore.Downloads.MIME_TYPE, mimeType)
+      put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LumaScan")
+      put(MediaStore.Downloads.IS_PENDING, 1)
+    }
+
+    val uri = runCatching {
+      val insertedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching null
+      resolver.openOutputStream(insertedUri)?.use { out ->
+        out.write(payload.toByteArray(Charsets.UTF_8))
+      } ?: return@runCatching null
+      val finishValues = ContentValues().apply {
+        put(MediaStore.Downloads.IS_PENDING, 0)
+      }
+      resolver.update(insertedUri, finishValues, null, null)
+      insertedUri
+    }.getOrNull() ?: return@withContext null
+
+    ExportedDownloadResult(
+      uri = uri,
+      fileName = fileName,
+      displayLocation = "Downloads/LumaScan/$fileName",
+    )
+  }
+
+  suspend fun exportCsvUri(
+    grouped: Boolean,
+    mappedItems: Map<String, MappedItem> = emptyMap(),
+  ): Uri? = withContext(ioDispatcher) {
+    val (fileName, csv) = buildExportPayload(isCsv = true, grouped = grouped, mappedItems = mappedItems)
+      ?: return@withContext null
+    val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+    val file = File(exportDir, fileName)
     file.writeText(csv)
     FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
   }
 
-  suspend fun exportJsonUri(grouped: Boolean): Uri? = withContext(ioDispatcher) {
-    val current = _records.value
-    if (current.isEmpty()) return@withContext null
-
+  suspend fun exportJsonUri(
+    grouped: Boolean,
+    mappedItems: Map<String, MappedItem> = emptyMap(),
+  ): Uri? = withContext(ioDispatcher) {
+    val (fileName, payload) = buildExportPayload(isCsv = false, grouped = grouped, mappedItems = mappedItems)
+      ?: return@withContext null
     val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-    val suffix = if (grouped) "batch" else "log"
-    val file = File(exportDir, "lumascan-$suffix-${System.currentTimeMillis()}.json")
-    val payload = if (grouped) {
-      ScanHistorySerializer.toBatchJson(ScanHistorySerializer.aggregateByCodeAndFormat(current))
-    } else {
-      ScanHistorySerializer.encodeRecords(current)
-    }
+    val file = File(exportDir, fileName)
     file.writeText(payload)
     FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
   }
@@ -120,7 +201,7 @@ class ScanHistoryRepository(
         val tempFile = File(context.filesDir, "scan_history.json.tmp")
         tempFile.writeText(ScanHistorySerializer.encodeRecords(updated))
         if (!tempFile.renameTo(historyFile)) {
-          historyFile.writeText(tempFile.readText())
+          tempFile.copyTo(historyFile, overwrite = true)
           tempFile.delete()
         }
       }

@@ -28,6 +28,7 @@
 -keepclasseswithmembers class com.lumascan.scanner.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep class com.lumascan.scanner.contract.** { *; }
 
 # OkHttp optional platform annotations
 -dontwarn okhttp3.**

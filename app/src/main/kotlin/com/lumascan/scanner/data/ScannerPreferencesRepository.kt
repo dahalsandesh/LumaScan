@@ -11,7 +11,9 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lumascan.scanner.model.BarcodeFormatMode
+import com.lumascan.scanner.model.CameraPowerProfile
 import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.DuplicateGateMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.ScanCaptureMode
@@ -33,7 +35,9 @@ class ScannerPreferencesRepository(
       prefs[KEY_DEV_MODE] = next.developerModeEnabled
       prefs[KEY_DEFAULT_ZOOM] = next.defaultZoomRatio
       prefs[KEY_AUTO_ZOOM] = next.autoZoomEnabled
+      prefs[KEY_DUPLICATE_GATE] = next.duplicateGateMode.name
       prefs[KEY_COOLDOWN_MS] = next.duplicateCooldownMs
+      prefs[KEY_POWER_PROFILE] = next.cameraPowerProfile.name
       prefs[KEY_FLASH_MODE] = next.flashMode.name
       prefs[KEY_CONTRAST_MODE] = next.contrastMode.name
       prefs[KEY_HIGH_CONTRAST] = next.highContrastMode
@@ -60,7 +64,9 @@ class ScannerPreferencesRepository(
     developerModeEnabled = prefs[KEY_DEV_MODE] ?: false,
     defaultZoomRatio = prefs[KEY_DEFAULT_ZOOM] ?: 1.5f,
     autoZoomEnabled = prefs[KEY_AUTO_ZOOM] ?: true,
-    duplicateCooldownMs = prefs[KEY_COOLDOWN_MS] ?: 1200L,
+    duplicateGateMode = parseEnum(prefs[KEY_DUPLICATE_GATE], DuplicateGateMode.SCENE_CLEAR),
+    duplicateCooldownMs = prefs[KEY_COOLDOWN_MS] ?: 1800L,
+    cameraPowerProfile = parseEnum(prefs[KEY_POWER_PROFILE], CameraPowerProfile.BATTERY_SAVER),
     flashMode = parseEnum(prefs[KEY_FLASH_MODE], FlashMode.AUTO),
     contrastMode = parseEnum(prefs[KEY_CONTRAST_MODE], ContrastMode.AUTO),
     highContrastMode = prefs[KEY_HIGH_CONTRAST] ?: false,
@@ -73,10 +79,10 @@ class ScannerPreferencesRepository(
     vibrateEnabled = prefs[KEY_VIBRATE_ENABLED] ?: true,
     scannerFlashSensationEnabled = prefs[KEY_FLASH_SENSATION] ?: false,
     barcodeFormatMode = parseEnum(prefs[KEY_FORMAT_MODE], BarcodeFormatMode.AUTO_1D_PRIORITY),
-    scanCaptureMode = parseEnum(prefs[KEY_CAPTURE_MODE], ScanCaptureMode.CONTINUOUS),
+    scanCaptureMode = parseEnum(prefs[KEY_CAPTURE_MODE], ScanCaptureMode.SINGLE_HOLD),
     webhookEnabled = prefs[KEY_WEBHOOK_ENABLED] ?: false,
     webhookUrl = prefs[KEY_WEBHOOK_URL] ?: "",
-    idleTimeoutSeconds = prefs[KEY_IDLE_TIMEOUT_SEC] ?: 60,
+    idleTimeoutSeconds = prefs[KEY_IDLE_TIMEOUT_SEC] ?: 45,
     alwaysOnMode = prefs[KEY_ALWAYS_ON] ?: false,
     volumeButtonTrigger = prefs[KEY_VOLUME_TRIGGER] ?: true,
     showTelemetryOverlay = prefs[KEY_TELEMETRY_OVERLAY] ?: false,
@@ -89,7 +95,9 @@ class ScannerPreferencesRepository(
     private val KEY_DEV_MODE = booleanPreferencesKey("developer_mode_enabled")
     private val KEY_DEFAULT_ZOOM = floatPreferencesKey("default_zoom_ratio")
     private val KEY_AUTO_ZOOM = booleanPreferencesKey("auto_zoom_enabled")
+    private val KEY_DUPLICATE_GATE = stringPreferencesKey("duplicate_gate_mode")
     private val KEY_COOLDOWN_MS = longPreferencesKey("duplicate_cooldown_ms")
+    private val KEY_POWER_PROFILE = stringPreferencesKey("camera_power_profile")
     private val KEY_FLASH_MODE = stringPreferencesKey("flash_mode")
     private val KEY_CONTRAST_MODE = stringPreferencesKey("contrast_mode")
     private val KEY_HIGH_CONTRAST = booleanPreferencesKey("high_contrast_mode")
@@ -102,7 +110,7 @@ class ScannerPreferencesRepository(
     private val KEY_VIBRATE_ENABLED = booleanPreferencesKey("vibrate_enabled")
     private val KEY_FLASH_SENSATION = booleanPreferencesKey("scanner_flash_sensation")
     private val KEY_FORMAT_MODE = stringPreferencesKey("barcode_format_mode")
-    private val KEY_CAPTURE_MODE = stringPreferencesKey("scan_capture_mode")
+    private val KEY_CAPTURE_MODE = stringPreferencesKey("scan_capture_mode_v2")
     private val KEY_WEBHOOK_ENABLED = booleanPreferencesKey("webhook_enabled")
     private val KEY_WEBHOOK_URL = stringPreferencesKey("webhook_url")
     private val KEY_IDLE_TIMEOUT_SEC = intPreferencesKey("idle_timeout_seconds")
