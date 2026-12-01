@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-LumaScan Zero-Dependency Desktop Receiver & QR Pairing Tool.
+LumaScan Zero-Dependency Desktop Receiver, Live Web POS View & QR Pairing Tool.
 
-Supports both HTTP POST (/scan) and RFC-6455 WebSocket (/ws) on the same port
-using only the Python 3 standard library, and prints a scannable pairing QR
-code directly in the terminal.
+Supports:
+- HTTP POST (/scan) & RFC-6455 WebSocket (/ws) from LumaScan Android phones
+- Live auto-updating Web Dashboard on GET / (http://localhost:8080) via SSE (/events)
+- Mapped item metadata (itemName, categoryOrSku, unitOrPrice), item tallies & CSV download (/api/export.csv)
+- Terminal pairing QR encoder & stdout scan log using only Python 3 stdlib
 
 Usage:
   python3 tools/desktop-receiver/receiver.py
@@ -15,14 +17,19 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
 import datetime
 import hashlib
 import http.server
+import io
 import json
+import queue
 import socket
 import socketserver
 import struct
-from typing import List
+import threading
+import time
+from typing import Any, Dict, List
 
 
 # ---------------------------------------------------------------------------
@@ -89,11 +96,8 @@ def _rs_remainder(data: List[int], ecc_len: int) -> List[int]:
 
 
 def _interleave_ecc(data: List[int], version: int, ecc_len: int) -> List[int]:
-    # Versions 1..6 ECC Level L all have 1 or 2 blocks:
-    # V1..V4: 1 block; V5: 1 block (108 data, 26 ecc); V6: 2 blocks (68 data + 18 ecc each)
     if version <= 5:
         return data + _rs_remainder(data, ecc_len)
-    # Version 6 ECC-L: 2 blocks of 68 data codewords + 18 ECC codewords each
     b1 = data[:68]
     b2 = data[68:]
     e1 = _rs_remainder(b1, 18)
@@ -172,13 +176,11 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
     draw_finder(0, size - 7)
     draw_finder(size - 7, 0)
 
-    # Timing patterns
     for i in range(8, size - 8):
         bit = (i % 2 == 0)
         set_func(6, i, bit)
         set_func(i, 6, bit)
 
-    # Alignment patterns
     for r0 in align:
         for c0 in align:
             if is_function[r0][c0]:
@@ -188,7 +190,6 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
                     dark = max(abs(dr), abs(dc)) != 1
                     set_func(r0 + dr, c0 + dc, dark)
 
-    # Dark module + reserve format info
     set_func(size - 8, 8, True)
     for i in range(9):
         if not is_function[8][i]:
@@ -199,7 +200,6 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
         is_function[8][i] = True
         is_function[i][8] = True
 
-    # Place data bits in zigzag
     bit_stream: List[int] = []
     for cw in all_cw:
         for shift in range(7, -1, -1):
@@ -222,7 +222,6 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
         col -= 2
         upward = not upward
 
-    # Pick lowest-penalty mask (0..7)
     best_matrix = modules
     best_score = 10**9
     for mask_id in range(8):
@@ -254,10 +253,8 @@ def encode_qr_matrix(text: str) -> List[List[bool]]:
 
 def _apply_format_bits(mat: List[List[bool]], mask_id: int, size: int) -> None:
     fmt = _FORMAT_BITS_L[mask_id]
-    # Bit 14 (MSB) at index 0 -> Bit 0 (LSB) at index 14
     for i in range(15):
         bit = bool((fmt >> (14 - i)) & 1)
-        # Copy 1: wraps around top-left finder
         if i < 6:
             mat[8][i] = bit
         elif i == 6:
@@ -269,7 +266,6 @@ def _apply_format_bits(mat: List[List[bool]], mask_id: int, size: int) -> None:
         else:
             mat[14 - i][8] = bit
 
-        # Copy 2: bottom-left vertical + top-right horizontal
         if i < 7:
             mat[size - 1 - i][8] = bit
         else:
@@ -312,7 +308,6 @@ def render_terminal_qr(matrix: List[List[bool]], quiet: int = 2) -> str:
 
     h = len(padded)
     lines: List[str] = []
-    # White paper background (light=█, dark=space) works great on dark terminals
     for r in range(0, h, 2):
         row_chars: List[str] = []
         for c in range(h):
@@ -331,7 +326,366 @@ def render_terminal_qr(matrix: List[List[bool]], quiet: int = 2) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Dual HTTP POST (/scan) + RFC-6455 WebSocket (/ws) Receiver
+# Thread-safe Live Scan Store + SSE Broadcaster + Embedded Dashboard HTML
+# ---------------------------------------------------------------------------
+
+
+class LiveScanStore:
+    def __init__(self, max_events: int = 500) -> None:
+        self._lock = threading.Lock()
+        self._events: List[Dict[str, Any]] = []
+        self._subscribers: List[queue.Queue[str]] = []
+        self._max_events = max_events
+        self.pairing_uri: str = ""
+
+    def record(self, transport: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        ts_str = datetime.datetime.now().strftime("%H:%M:%S")
+        entry = {
+            "id": f"{time.time_ns()}",
+            "receivedAt": ts_str,
+            "transport": transport,
+            "code": str(data.get("code", "")),
+            "format": str(data.get("format", "BARCODE")),
+            "latencyMs": int(data.get("latencyMs", 0) or 0),
+            "timestamp": int(data.get("timestamp", int(time.time() * 1000)) or 0),
+            "itemName": str(data.get("itemName", "") or ""),
+            "categoryOrSku": str(data.get("categoryOrSku", "") or ""),
+            "unitOrPrice": str(data.get("unitOrPrice", "") or ""),
+        }
+        with self._lock:
+            self._events.insert(0, entry)
+            if len(self._events) > self._max_events:
+                del self._events[self._max_events :]
+            snapshot = self._snapshot_locked()
+            dead: List[queue.Queue[str]] = []
+            payload = json.dumps({"type": "update", "latest": entry, **snapshot})
+            for sub in self._subscribers:
+                try:
+                    sub.put_nowait(payload)
+                except queue.Full:
+                    dead.append(sub)
+            for sub in dead:
+                if sub in self._subscribers:
+                    self._subscribers.remove(sub)
+        return entry
+
+    def clear(self) -> Dict[str, Any]:
+        with self._lock:
+            self._events.clear()
+            snapshot = self._snapshot_locked()
+            payload = json.dumps({"type": "clear", **snapshot})
+            for sub in list(self._subscribers):
+                try:
+                    sub.put_nowait(payload)
+                except queue.Full:
+                    self._subscribers.remove(sub)
+            return snapshot
+
+    def snapshot(self) -> Dict[str, Any]:
+        with self._lock:
+            return self._snapshot_locked()
+
+    def export_csv(self) -> str:
+        with self._lock:
+            tallies = self._build_tallies_locked()
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "barcode",
+                "format",
+                "item_name",
+                "category_or_sku",
+                "unit_or_price",
+                "quantity",
+                "last_received",
+            ]
+        )
+        for item in tallies:
+            writer.writerow(
+                [
+                    item["code"],
+                    item["format"],
+                    item["itemName"],
+                    item["categoryOrSku"],
+                    item["unitOrPrice"],
+                    item["quantity"],
+                    item["lastReceivedAt"],
+                ]
+            )
+        return buf.getvalue()
+
+    def subscribe(self) -> queue.Queue[str]:
+        q: queue.Queue[str] = queue.Queue(maxsize=64)
+        with self._lock:
+            self._subscribers.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[str]) -> None:
+        with self._lock:
+            if q in self._subscribers:
+                self._subscribers.remove(q)
+
+    def _snapshot_locked(self) -> Dict[str, Any]:
+        return {
+            "pairingUri": self.pairing_uri,
+            "totalScans": len(self._events),
+            "scans": list(self._events[:120]),
+            "tallies": self._build_tallies_locked(),
+        }
+
+    def _build_tallies_locked(self) -> List[Dict[str, Any]]:
+        grouped: Dict[str, Dict[str, Any]] = {}
+        for ev in self._events:
+            key = f"{ev['code']}||{ev['format']}"
+            existing = grouped.get(key)
+            if existing is None:
+                grouped[key] = {
+                    "code": ev["code"],
+                    "format": ev["format"],
+                    "itemName": ev["itemName"],
+                    "categoryOrSku": ev["categoryOrSku"],
+                    "unitOrPrice": ev["unitOrPrice"],
+                    "quantity": 1,
+                    "lastReceivedAt": ev["receivedAt"],
+                }
+            else:
+                existing["quantity"] += 1
+                if not existing["itemName"] and ev["itemName"]:
+                    existing["itemName"] = ev["itemName"]
+                    existing["categoryOrSku"] = ev["categoryOrSku"]
+                    existing["unitOrPrice"] = ev["unitOrPrice"]
+        return list(grouped.values())
+
+
+_STORE = LiveScanStore()
+
+_DASHBOARD_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>LumaScan Live POS Receiver</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #161b22; --panel: #1c222d; --border: #2a3342;
+    --text: #eef2f7; --muted: #9aa5b5; --emerald: #10b981; --emerald-dim: rgba(16,185,129,.15);
+    --cyan: #38bdf8; --danger: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 20px 16px 40px; }
+  .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+  .dot.offline { background: var(--danger); box-shadow: none; }
+  h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+  .sub { font-size: 12px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, monospace; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  button, a.btn {
+    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    padding: 8px 13px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none;
+  }
+  button.primary, a.btn.primary { background: var(--emerald); border-color: var(--emerald); color: #09110d; }
+  button.active { background: var(--emerald-dim); border-color: var(--emerald); color: var(--emerald); }
+  button.danger { color: #fca5a5; }
+  .hero {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 16px 18px; margin-bottom: 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+    transition: border-color .2s ease;
+  }
+  .hero.flash { border-color: var(--emerald); box-shadow: 0 0 0 2px var(--emerald-dim); }
+  .hero-code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 24px; font-weight: 700; letter-spacing: .03em; }
+  .hero-name { color: var(--emerald); font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+  .stats { display: flex; gap: 16px; }
+  .stat { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; min-width: 96px; }
+  .stat-val { font-size: 20px; font-weight: 700; font-family: ui-monospace, monospace; }
+  .stat-lbl { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+  .card-head { padding: 12px 14px; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 700; display: flex; justify-content: space-between; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid rgba(42,51,66,.55); vertical-align: middle; }
+  th { color: var(--muted); font-size: 11px; text-transform: uppercase; font-weight: 600; background: rgba(255,255,255,.02); }
+  .mono { font-family: ui-monospace, SFMono-Regular, monospace; }
+  .badge { background: var(--emerald-dim); color: var(--emerald); font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 6px; border-radius: 6px; }
+  .empty { padding: 36px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+  .copy-btn { padding: 4px 8px; font-size: 11px; border-radius: 7px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="header">
+    <div>
+      <div class="brand">
+        <span id="connDot" class="dot"></span>
+        <h1>LumaScan Live POS Receiver</h1>
+      </div>
+      <div id="pairUri" class="sub">Connecting...</div>
+    </div>
+    <div class="actions">
+      <button id="beepBtn" onclick="toggleBeep()">Audio Beep: OFF</button>
+      <button onclick="copyLatest()">Copy Latest</button>
+      <a class="btn primary" href="/api/export.csv">Download CSV</a>
+      <button class="danger" onclick="clearScans()">Clear</button>
+    </div>
+  </div>
+
+  <div id="hero" class="hero">
+    <div>
+      <div id="heroName" class="hero-name">Waiting for next scan...</div>
+      <div id="heroCode" class="hero-code">—</div>
+      <div id="heroMeta" class="sub">Point LumaScan at any item or barcode on the same Wi-Fi</div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div id="totalCount" class="stat-val">0</div><div class="stat-lbl">Scans</div></div>
+      <div class="stat"><div id="uniqueCount" class="stat-val">0</div><div class="stat-lbl">Unique SKUs</div></div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="card-head"><span>ITEM TALLY (STOCK / CHECKOUT)</span><span id="tallySub">0 items</span></div>
+      <div id="tallyWrap"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><span>LIVE SCAN STREAM</span><span id="streamSub">Real-time</span></div>
+      <div id="streamWrap"></div>
+    </div>
+  </div>
+</div>
+<script>
+let state = { scans: [], tallies: [], totalScans: 0, pairingUri: '' };
+let beepEnabled = false;
+let audioCtx = null;
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function playBeep() {
+  if (!beepEnabled) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine'; osc.frequency.value = 1760;
+    gain.gain.value = 0.08;
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.08);
+  } catch (_) {}
+}
+
+function toggleBeep() {
+  beepEnabled = !beepEnabled;
+  const btn = document.getElementById('beepBtn');
+  btn.textContent = 'Audio Beep: ' + (beepEnabled ? 'ON' : 'OFF');
+  btn.classList.toggle('active', beepEnabled);
+}
+
+function copyText(txt) {
+  if (!txt) return;
+  navigator.clipboard?.writeText(txt).catch(() => {});
+}
+
+function copyLatest() {
+  if (state.scans.length > 0) copyText(state.scans[0].code);
+}
+
+async function clearScans() {
+  await fetch('/api/clear', { method: 'POST' });
+}
+
+function render(flashNew) {
+  document.getElementById('pairUri').textContent = state.pairingUri || window.location.origin;
+  document.getElementById('totalCount').textContent = state.totalScans || 0;
+  document.getElementById('uniqueCount').textContent = (state.tallies || []).length;
+  document.getElementById('tallySub').textContent = (state.tallies || []).length + ' unique';
+
+  const latest = state.scans && state.scans[0];
+  if (latest) {
+    document.getElementById('heroName').textContent = latest.itemName ? latest.itemName : 'Unmapped Barcode';
+    document.getElementById('heroCode').textContent = latest.code;
+    const parts = [latest.format, latest.categoryOrSku, latest.unitOrPrice, latest.latencyMs ? latest.latencyMs + 'ms' : '', latest.receivedAt].filter(Boolean);
+    document.getElementById('heroMeta').textContent = parts.join(' · ');
+    if (flashNew) {
+      const hero = document.getElementById('hero');
+      hero.classList.remove('flash');
+      void hero.offsetWidth;
+      hero.classList.add('flash');
+      setTimeout(() => hero.classList.remove('flash'), 450);
+    }
+  } else {
+    document.getElementById('heroName').textContent = 'Waiting for next scan...';
+    document.getElementById('heroCode').textContent = '—';
+    document.getElementById('heroMeta').textContent = 'Point LumaScan at any item or barcode on the same Wi-Fi';
+  }
+
+  const tallyWrap = document.getElementById('tallyWrap');
+  if (!state.tallies || state.tallies.length === 0) {
+    tallyWrap.innerHTML = '<div class="empty">No items scanned in this session yet.</div>';
+  } else {
+    tallyWrap.innerHTML = '<table><thead><tr><th>Item / Barcode</th><th>Format</th><th>Qty</th><th></th></tr></thead><tbody>' +
+      state.tallies.map(t => {
+        const sub = [t.categoryOrSku, t.unitOrPrice].filter(Boolean).join(' · ');
+        return `<tr>
+          <td>${t.itemName ? `<div><strong>${esc(t.itemName)}</strong></div>` : ''}<div class="mono">${esc(t.code)}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</td>
+          <td><span class="badge">${esc(t.format)}</span></td>
+          <td class="mono"><strong>&times;${t.quantity}</strong></td>
+          <td><button class="copy-btn" data-code="${esc(t.code)}" onclick="copyText(this.dataset.code)">Copy</button></td>
+        </tr>`;
+      }).join('') + '</tbody></table>';
+  }
+
+  const streamWrap = document.getElementById('streamWrap');
+  if (!state.scans || state.scans.length === 0) {
+    streamWrap.innerHTML = '<div class="empty">Live stream ready.</div>';
+  } else {
+    streamWrap.innerHTML = '<table><thead><tr><th>Time</th><th>Code</th><th>Info</th></tr></thead><tbody>' +
+      state.scans.slice(0, 40).map(s => {
+        const label = s.itemName || s.format;
+        return `<tr>
+          <td class="mono">${esc(s.receivedAt)}</td>
+          <td class="mono">${esc(s.code)}</td>
+          <td><div>${esc(label)}</div><div class="sub">${esc(s.format)}${s.latencyMs ? ' · ' + s.latencyMs + 'ms' : ''}</div></td>
+        </tr>`;
+      }).join('') + '</tbody></table>';
+  }
+}
+
+async function fetchSnapshot() {
+  const res = await fetch('/api/scans');
+  state = await res.json();
+  render(false);
+}
+
+function connectSse() {
+  const dot = document.getElementById('connDot');
+  const es = new EventSource('/events');
+  es.onopen = () => { dot.classList.remove('offline'); };
+  es.onmessage = ev => {
+    try {
+      const msg = JSON.parse(ev.data);
+      state = msg;
+      const isScan = msg.type === 'update';
+      render(isScan);
+      if (isScan) playBeep();
+    } catch (_) {}
+  };
+  es.onerror = () => { dot.classList.add('offline'); };
+}
+
+fetchSnapshot().then(connectSse);
+setInterval(fetchSnapshot, 4000);
+</script>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# Dual HTTP (/scan, Dashboard UI, SSE) + RFC-6455 WebSocket (/ws) Receiver
 # ---------------------------------------------------------------------------
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -341,10 +695,16 @@ def log_scan_payload(transport: str, raw_body: str) -> None:
     ts = datetime.datetime.now().strftime("%H:%M:%S")
     try:
         data = json.loads(raw_body)
-        code = data.get("code", "")
-        fmt = data.get("format", "")
-        latency = data.get("latencyMs", "?")
-        print(f"[{ts}] [{transport}] {fmt:10s} | {code} ({latency} ms)", flush=True)
+        if not isinstance(data, dict):
+            raise ValueError("Expected JSON object")
+        entry = _STORE.record(transport, data)
+        item_parts = [entry["itemName"], entry["categoryOrSku"], entry["unitOrPrice"]]
+        item_desc = " · ".join(p for p in item_parts if p)
+        suffix = f" | {item_desc}" if item_desc else ""
+        print(
+            f"[{ts}] [{transport}] {entry['format']:10s} | {entry['code']} ({entry['latencyMs']} ms){suffix}",
+            flush=True,
+        )
     except Exception:
         print(f"[{ts}] [{transport}] RAW: {raw_body}", flush=True)
 
@@ -355,27 +715,77 @@ class LumaScanHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         return  # Keep stdout clean for barcode logs
 
+    def _send_bytes(self, status: int, content_type: str, body: bytes, extra_headers: Dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         if self.headers.get("Upgrade", "").lower() == "websocket":
             self._handle_websocket()
             return
-        body = b'{"service":"LumaScan Receiver","status":"ready"}\n'
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send_bytes(200, "application/json; charset=utf-8", b'{"service":"LumaScan Receiver","status":"ready"}\n')
+        elif path == "/api/scans":
+            body = json.dumps(_STORE.snapshot()).encode("utf-8")
+            self._send_bytes(200, "application/json; charset=utf-8", body)
+        elif path == "/api/export.csv":
+            csv_bytes = _STORE.export_csv().encode("utf-8")
+            self._send_bytes(
+                200,
+                "text/csv; charset=utf-8",
+                csv_bytes,
+                extra_headers={"Content-Disposition": 'attachment; filename="lumascan-live-session.csv"'},
+            )
+        elif path == "/events":
+            self._handle_sse()
+        else:
+            self._send_bytes(200, "text/html; charset=utf-8", _DASHBOARD_HTML.encode("utf-8"))
 
     def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0]
         length = int(self.headers.get("Content-Length", "0"))
         raw_bytes = self.rfile.read(length) if length > 0 else b""
+        if path == "/api/clear":
+            snap = _STORE.clear()
+            self._send_bytes(200, "application/json; charset=utf-8", json.dumps(snap).encode("utf-8"))
+            return
+
         log_scan_payload("HTTP", raw_bytes.decode("utf-8", errors="replace"))
-        ack = b'{"ok":true}\n'
+        self._send_bytes(200, "application/json; charset=utf-8", b'{"ok":true}\n')
+
+    def _handle_sse(self) -> None:
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(ack)))
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
         self.end_headers()
-        self.wfile.write(ack)
+
+        q = _STORE.subscribe()
+        try:
+            init_payload = json.dumps({"type": "snapshot", **_STORE.snapshot()})
+            self.wfile.write(f"data: {init_payload}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                    self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except Exception:
+            pass
+        finally:
+            _STORE.unsubscribe(q)
 
     def _handle_websocket(self) -> None:
         key = self.headers.get("Sec-WebSocket-Key", "")
@@ -454,10 +864,12 @@ def main() -> None:
     lan_ip = detect_lan_ip()
     endpoint = f"ws://{lan_ip}:{args.port}/ws" if args.ws else f"http://{lan_ip}:{args.port}/scan"
     pairing_uri = f"lumascan://pair?url={endpoint}"
+    _STORE.pairing_uri = pairing_uri
 
-    print("\n=== LumaScan Desktop Test Receiver ===")
-    print(f"Listening on http://{args.host}:{args.port} (HTTP POST /scan & WebSocket /ws)")
-    print(f"Pairing URI: {pairing_uri}\n")
+    print("\n=== LumaScan Desktop Live POS Receiver ===")
+    print(f"Web Dashboard : http://localhost:{args.port} (or http://{lan_ip}:{args.port})")
+    print(f"Scan Endpoint : {endpoint}")
+    print(f"Pairing URI   : {pairing_uri}\n")
     print(render_terminal_qr(encode_qr_matrix(pairing_uri)))
     print("\nOpen LumaScan -> Settings -> 'Scan Pairing QR' and point at the QR above.")
     print("Waiting for incoming scans (Ctrl+C to stop)...\n", flush=True)
