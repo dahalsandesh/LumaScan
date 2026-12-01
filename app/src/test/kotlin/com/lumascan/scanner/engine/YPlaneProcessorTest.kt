@@ -167,4 +167,34 @@ class YPlaneProcessorTest {
     assertFalse(flatResult.contrastApplied)
     assertEquals(120, flatResult.nv21[0].toInt() and 0xFF)
   }
+
+  @Test
+  fun `processYPlane supports inverted luminance rescue and detects off-center 3-band barcode edges`() {
+    val processor = YPlaneProcessor()
+    val width = 64
+    val height = 48
+    val buf = ByteBuffer.allocate(width * height)
+    for (r in 0 until height) {
+      for (c in 0 until width) {
+        // Place bars only in bottom third band (~2/3 height); middle row stays blank 180
+        val valByte = if (r >= (height * 2) / 3 - 2 && (c / 2) % 2 == 0) 20 else 210
+        buf.put(r * width + c, valByte.toByte())
+      }
+    }
+    val crop = SensorCropRect(0, 0, width, height)
+    val normal = processor.processYPlane(buf, width, 1, crop, contrastMode = ContrastMode.AUTO)
+    assertTrue("Expected bottom-band edge energy >= 14, got ${normal.centerEdgeEnergy}", normal.centerEdgeEnergy >= 14)
+
+    val inverted = processor.processYPlane(
+      buf,
+      width,
+      1,
+      crop,
+      contrastMode = ContrastMode.AUTO,
+      invertLuminance = true,
+    )
+    assertTrue(inverted.contrastApplied)
+    // Light background (210) becomes dark (~45) for inverted white-on-black barcode reads
+    assertTrue((inverted.nv21[0].toInt() and 0xFF) < 60)
+  }
 }

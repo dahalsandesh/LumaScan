@@ -98,6 +98,8 @@ data class ScannerPreferences(
   val autoZoomEnabled: Boolean = true,
   val duplicateGateMode: DuplicateGateMode = DuplicateGateMode.SCENE_CLEAR,
   val duplicateCooldownMs: Long = 1800L,
+  val onlyMappedItems: Boolean = false,
+  val allowUnchecked1DFormats: Boolean = false,
   val cameraPowerProfile: CameraPowerProfile = CameraPowerProfile.BATTERY_SAVER,
   val flashMode: FlashMode = FlashMode.AUTO,
   val contrastMode: ContrastMode = ContrastMode.AUTO,

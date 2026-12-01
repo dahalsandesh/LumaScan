@@ -20,8 +20,8 @@ data class NormalizedRect(
     // Middle ~38% horizontal strip for ultra-fast retail 1D barcode scanning
     val ONE_D_FAST_ROI = NormalizedRect(left = 0.06f, top = 0.31f, right = 0.94f, bottom = 0.69f)
 
-    // Wide centered box for 1D-Priority & 1D+2D (prevents clipping tall/tilted 1D bars)
-    val ONE_D_2D_ROI = NormalizedRect(left = 0.10f, top = 0.24f, right = 0.90f, bottom = 0.76f)
+    // Wide centered box for 1D-Priority & 1D+2D (preserves quiet zones for wide retail barcodes)
+    val ONE_D_2D_ROI = NormalizedRect(left = 0.07f, top = 0.24f, right = 0.93f, bottom = 0.76f)
   }
 }
 
@@ -115,6 +115,7 @@ class YPlaneProcessor {
     crop: SensorCropRect,
     contrastMode: ContrastMode = ContrastMode.AUTO,
     rescueContrastActive: Boolean = false,
+    invertLuminance: Boolean = false,
   ): ProcessedFrame {
     val cropW = crop.width
     val cropH = crop.height
@@ -235,7 +236,13 @@ class YPlaneProcessor {
         lowClip = p02,
         highClip = p98,
         boostGain = stretchGain,
+        invertOutput = invertLuminance,
       )
+    } else if (invertLuminance) {
+      for (i in 0 until ySize) {
+        nv21Buffer[i] = (255 - (nv21Buffer[i].toInt() and 0xFF)).toByte()
+      }
+      contrastApplied = true
     }
 
     val centerEdgeEnergy = measureCenterEdgeEnergy(cropW, cropH)
@@ -258,6 +265,7 @@ class YPlaneProcessor {
     lowClip: Int,
     highClip: Int,
     boostGain: Float,
+    invertOutput: Boolean = false,
   ): Boolean {
     val span = highClip - lowClip
     if (span < MIN_STRETCH_SPAN) {
@@ -268,7 +276,7 @@ class YPlaneProcessor {
     for (v in 0..255) {
       val linear = ((v - lowClip) * invSpan).coerceIn(0f, 255f)
       val boosted = (128f + (linear - 128f) * boostGain).roundToInt().coerceIn(0, 255)
-      lut[v] = boosted.toByte()
+      lut[v] = (if (invertOutput) 255 - boosted else boosted).toByte()
     }
 
     for (i in 0 until ySize) {
@@ -279,16 +287,22 @@ class YPlaneProcessor {
 
   private fun measureCenterEdgeEnergy(width: Int, height: Int): Int {
     if (width < 12 || height < 12) return 0
-    var horizEdges = 0
-    val midRow = (height / 2) * width
-    var c = 2
-    while (c < width) {
-      val a = nv21Buffer[midRow + c].toInt() and 0xFF
-      val b = nv21Buffer[midRow + c - 2].toInt() and 0xFF
-      if (abs(a - b) >= EDGE_DELTA_THRESHOLD) {
-        horizEdges++
+    var maxHorizEdges = 0
+    for (rowIdx in intArrayOf(height / 3, height / 2, (height * 2) / 3)) {
+      var horizEdges = 0
+      val rowBase = rowIdx * width
+      var c = 2
+      while (c < width) {
+        val a = nv21Buffer[rowBase + c].toInt() and 0xFF
+        val b = nv21Buffer[rowBase + c - 2].toInt() and 0xFF
+        if (abs(a - b) >= EDGE_DELTA_THRESHOLD) {
+          horizEdges++
+        }
+        c += 2
       }
-      c += 2
+      if (horizEdges > maxHorizEdges) {
+        maxHorizEdges = horizEdges
+      }
     }
 
     var vertEdges = 0
@@ -303,7 +317,7 @@ class YPlaneProcessor {
       r += 2
     }
 
-    return max(horizEdges, vertEdges)
+    return max(maxHorizEdges, vertEdges)
   }
 
   companion object {

@@ -29,6 +29,7 @@ class BarcodeAnalyzer(
   private val onAutoTorchChanged: (Boolean) -> Unit,
   private val onAdaptiveEvChanged: (Int) -> Unit,
   private val onAutoZoomRequested: (Float) -> Unit,
+  private val onScanQualityHint: (String?) -> Unit = {},
 ) : ImageAnalysis.Analyzer {
 
   private val yPlaneProcessor = YPlaneProcessor()
@@ -36,9 +37,17 @@ class BarcodeAnalyzer(
   private val autoExposureController = AutoExposureController()
   private val autoZoomController = AutoZoomController()
   private val frameThrottle = FrameThrottle()
+  private val consensusGate = BarcodeConsensusGate()
+  private val scannerLock = Any()
 
   @Volatile
   var formatMode: BarcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY
+
+  @Volatile
+  var allowUnchecked1DFormats: Boolean = false
+
+  @Volatile
+  var bypassConsensus: Boolean = false
 
   @Volatile
   var contrastMode: ContrastMode = ContrastMode.AUTO
@@ -85,10 +94,13 @@ class BarcodeAnalyzer(
 
   // Reuse single BarcodeScanner instances per mode to eliminate native re-init churn
   private var oneDFastScanner: BarcodeScanner? = null
+  private var cachedAllowUnchecked1D: Boolean? = null
   private var oneDAnd2DScanner: BarcodeScanner? = null
 
   private var analyzedFrameCount: Long = 0L
   private var struggleContrastFrames: Int = 0
+  private var edgeClippedStreak: Int = 0
+  private var lastQualityHint: String? = null
   private var lastAnalyzedTimestampNs: Long = 0L
   private var smoothedFps: Float = 0f
   private var lastTelemetryPublishMs: Long = 0L
@@ -106,7 +118,10 @@ class BarcodeAnalyzer(
       minEv = evMinIndex,
       maxEv = evMaxIndex,
     )
+    consensusGate.reset()
     struggleContrastFrames = 0
+    edgeClippedStreak = 0
+    publishQualityHint(null)
     frameThrottle.reset()
     lastKnownEvSteps = null
   }
@@ -115,17 +130,23 @@ class BarcodeAnalyzer(
     autoFlashController.reset()
     autoExposureController.reset()
     autoZoomController.reset()
+    consensusGate.reset()
     frameThrottle.reset()
     struggleContrastFrames = 0
+    edgeClippedStreak = 0
+    publishQualityHint(null)
     lastKnownTorchState = null
     lastKnownEvSteps = null
   }
 
   fun close() {
-    runCatching { oneDFastScanner?.close() }
-    runCatching { oneDAnd2DScanner?.close() }
-    oneDFastScanner = null
-    oneDAnd2DScanner = null
+    synchronized(scannerLock) {
+      runCatching { oneDFastScanner?.close() }
+      runCatching { oneDAnd2DScanner?.close() }
+      oneDFastScanner = null
+      cachedAllowUnchecked1D = null
+      oneDAnd2DScanner = null
+    }
   }
 
   override fun analyze(imageProxy: ImageProxy) {
@@ -153,13 +174,14 @@ class BarcodeAnalyzer(
 
     val frameIdx = analyzedFrameCount++
     val configuredMode = formatMode
+    val includeUnchecked1D = allowUnchecked1DFormats
     val passUses2D = when (configuredMode) {
       BarcodeFormatMode.ONE_D_FAST -> false
       BarcodeFormatMode.ONE_D_AND_2D -> true
       BarcodeFormatMode.AUTO_1D_PRIORITY -> (frameIdx % 3L) == 2L
     }
 
-    val activeScanner = if (passUses2D) getOrCreate2DScanner() else getOrCreate1DScanner()
+    val activeScanner = if (passUses2D) getOrCreate2DScanner() else getOrCreate1DScanner(includeUnchecked1D)
     // Keep AUTO_1D_PRIORITY on ONE_D_2D_ROI so tall/skewed 1D labels never get cropped out
     val displayRoi = if (configuredMode == BarcodeFormatMode.ONE_D_FAST) {
       NormalizedRect.ONE_D_FAST_ROI
@@ -180,8 +202,9 @@ class BarcodeAnalyzer(
       return
     }
 
-    // Alternate raw Y-plane and contrast-stretched frames only when struggling without decode
+    // Alternate raw Y-plane -> contrast rescue -> occasional inverted rescue only when struggling
     val useRescueContrast = struggleContrastFrames >= 3 && (frameIdx % 2L == 0L)
+    val useInvertedContrast = struggleContrastFrames >= 5 && (frameIdx % 4L == 3L)
 
     val processed = yPlaneProcessor.processYPlane(
       yBuffer = yPlane.buffer,
@@ -190,6 +213,7 @@ class BarcodeAnalyzer(
       crop = cropRect,
       contrastMode = contrastMode,
       rescueContrastActive = useRescueContrast,
+      invertLuminance = useInvertedContrast,
     )
 
     frameThrottle.notifyBarcodeSignal(
@@ -235,23 +259,27 @@ class BarcodeAnalyzer(
       return
     }
 
-    val orientedCenterX = if (rotationDegrees == 90 || rotationDegrees == 270) {
-      processed.height / 2.0
+    val orientedWidth = if (rotationDegrees == 90 || rotationDegrees == 270) {
+      processed.height
     } else {
-      processed.width / 2.0
+      processed.width
     }
-    val orientedCenterY = if (rotationDegrees == 90 || rotationDegrees == 270) {
-      processed.width / 2.0
+    val orientedHeight = if (rotationDegrees == 90 || rotationDegrees == 270) {
+      processed.width
     } else {
-      processed.height / 2.0
+      processed.height
     }
+    val orientedCenterX = orientedWidth / 2.0
+    val orientedCenterY = orientedHeight / 2.0
 
-    var decodedInPass = false
+    var candidateDecodedInPass = false
+    var edgeClippedInPass = false
     var observedInFrame: Set<Pair<String, String>> = emptySet()
 
     activeScanner.process(inputImage)
       .addOnSuccessListener { barcodes ->
         val decodeLatencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+        val decodedNowMs = SystemClock.elapsedRealtime()
         observedInFrame = barcodes
           .mapNotNull { bc ->
             val raw = bc.rawValue?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -259,24 +287,41 @@ class BarcodeAnalyzer(
           }
           .toSet()
 
-        val bestBarcode = selectBestBarcode(
+        val selection = selectBestBarcode(
           barcodes = barcodes,
           centerX = orientedCenterX,
           centerY = orientedCenterY,
+          orientedWidth = orientedWidth,
+          orientedHeight = orientedHeight,
           prefer1D = configuredMode != BarcodeFormatMode.ONE_D_AND_2D,
         )
+        edgeClippedInPass = selection.hadEdgeClipped1D
+        val bestBarcode = selection.barcode
         val rawValue = bestBarcode?.rawValue?.takeIf { it.isNotBlank() }
         if (bestBarcode != null && rawValue != null) {
-          decodedInPass = true
+          candidateDecodedInPass = true
           struggleContrastFrames = 0
-          frameThrottle.clearBurst()
-          onBarcodeDetected(
-            DetectedBarcode(
-              code = rawValue,
-              format = formatLabel(bestBarcode.format),
-              decodeLatencyMs = decodeLatencyMs,
-            ),
+          edgeClippedStreak = 0
+          val formatStr = formatLabel(bestBarcode.format)
+          val consensus = consensusGate.submit(
+            code = rawValue,
+            format = formatStr,
+            nowMs = decodedNowMs,
+            bypass = bypassConsensus,
           )
+          if (consensus.accepted) {
+            publishQualityHint(null)
+            frameThrottle.clearBurst()
+            onBarcodeDetected(
+              DetectedBarcode(
+                code = rawValue,
+                format = formatStr,
+                decodeLatencyMs = decodeLatencyMs,
+              ),
+            )
+          } else if (consensus.rejectedTooShort) {
+            publishQualityHint("Hold steady · partial barcode too short")
+          }
         }
       }
       .addOnCompleteListener {
@@ -285,7 +330,17 @@ class BarcodeAnalyzer(
 
         onFrameBarcodesObserved(observedInFrame, completeNow)
 
-        if (!decodedInPass && processed.centerEdgeEnergy >= 14) {
+        if (!candidateDecodedInPass && edgeClippedInPass) {
+          edgeClippedStreak++
+          if (edgeClippedStreak >= 2) {
+            publishQualityHint("Center full barcode inside brackets")
+          }
+        } else if (!candidateDecodedInPass && processed.centerEdgeEnergy < 10) {
+          edgeClippedStreak = 0
+          publishQualityHint(null)
+        }
+
+        if (!candidateDecodedInPass && processed.centerEdgeEnergy >= 14) {
           struggleContrastFrames = (struggleContrastFrames + 1).coerceAtMost(20)
         } else {
           struggleContrastFrames = 0
@@ -298,7 +353,7 @@ class BarcodeAnalyzer(
           maxDeviceZoom = maxZoomRatio,
           defaultLaunchZoom = defaultLaunchZoom,
           edgeEnergy = processed.centerEdgeEnergy,
-          decodedSuccessfully = decodedInPass,
+          decodedSuccessfully = candidateDecodedInPass,
           nowMs = completeNow,
         )
         if (nextZoom != null) {
@@ -327,56 +382,116 @@ class BarcodeAnalyzer(
       }
   }
 
-  private fun getOrCreate1DScanner(): BarcodeScanner =
-    oneDFastScanner ?: BarcodeScanning.getClient(
-      BarcodeScannerOptions.Builder()
-        .setBarcodeFormats(
-          Barcode.FORMAT_EAN_13,
-          Barcode.FORMAT_EAN_8,
-          Barcode.FORMAT_UPC_A,
-          Barcode.FORMAT_UPC_E,
-          Barcode.FORMAT_CODE_128,
-          Barcode.FORMAT_CODE_39,
-          Barcode.FORMAT_ITF,
-        )
-        .build(),
-    ).also { oneDFastScanner = it }
+  private fun publishQualityHint(hint: String?) {
+    if (lastQualityHint != hint) {
+      lastQualityHint = hint
+      onScanQualityHint(hint)
+    }
+  }
+
+  private fun getOrCreate1DScanner(includeUnchecked: Boolean): BarcodeScanner =
+    synchronized(scannerLock) {
+      if (oneDFastScanner != null && cachedAllowUnchecked1D == includeUnchecked) {
+        return oneDFastScanner!!
+      }
+      runCatching { oneDFastScanner?.close() }
+      val options = BarcodeScannerOptions.Builder().apply {
+        if (includeUnchecked) {
+          setBarcodeFormats(
+            Barcode.FORMAT_EAN_13,
+            Barcode.FORMAT_EAN_8,
+            Barcode.FORMAT_UPC_A,
+            Barcode.FORMAT_UPC_E,
+            Barcode.FORMAT_CODE_128,
+            Barcode.FORMAT_CODE_39,
+            Barcode.FORMAT_CODE_93,
+            Barcode.FORMAT_ITF,
+            Barcode.FORMAT_CODABAR,
+          )
+        } else {
+          setBarcodeFormats(
+            Barcode.FORMAT_EAN_13,
+            Barcode.FORMAT_EAN_8,
+            Barcode.FORMAT_UPC_A,
+            Barcode.FORMAT_UPC_E,
+            Barcode.FORMAT_CODE_128,
+          )
+        }
+      }.build()
+      cachedAllowUnchecked1D = includeUnchecked
+      return BarcodeScanning.getClient(options).also { oneDFastScanner = it }
+    }
 
   private fun getOrCreate2DScanner(): BarcodeScanner =
-    oneDAnd2DScanner ?: BarcodeScanning.getClient(
-      BarcodeScannerOptions.Builder()
-        .setBarcodeFormats(
-          Barcode.FORMAT_EAN_13,
-          Barcode.FORMAT_EAN_8,
-          Barcode.FORMAT_UPC_A,
-          Barcode.FORMAT_UPC_E,
-          Barcode.FORMAT_CODE_128,
-          Barcode.FORMAT_CODE_39,
-          Barcode.FORMAT_CODE_93,
-          Barcode.FORMAT_ITF,
-          Barcode.FORMAT_CODABAR,
-          Barcode.FORMAT_QR_CODE,
-          Barcode.FORMAT_DATA_MATRIX,
-          Barcode.FORMAT_PDF417,
-          Barcode.FORMAT_AZTEC,
-        )
-        .build(),
-    ).also { oneDAnd2DScanner = it }
+    synchronized(scannerLock) {
+      oneDAnd2DScanner ?: BarcodeScanning.getClient(
+        BarcodeScannerOptions.Builder()
+          .setBarcodeFormats(
+            Barcode.FORMAT_EAN_13,
+            Barcode.FORMAT_EAN_8,
+            Barcode.FORMAT_UPC_A,
+            Barcode.FORMAT_UPC_E,
+            Barcode.FORMAT_CODE_128,
+            Barcode.FORMAT_CODE_39,
+            Barcode.FORMAT_CODE_93,
+            Barcode.FORMAT_ITF,
+            Barcode.FORMAT_CODABAR,
+            Barcode.FORMAT_QR_CODE,
+            Barcode.FORMAT_DATA_MATRIX,
+            Barcode.FORMAT_PDF417,
+            Barcode.FORMAT_AZTEC,
+          )
+          .build(),
+      ).also { oneDAnd2DScanner = it }
+    }
+
+  private data class BarcodeSelection(
+    val barcode: Barcode?,
+    val hadEdgeClipped1D: Boolean,
+  )
 
   private fun selectBestBarcode(
     barcodes: List<Barcode>,
     centerX: Double,
     centerY: Double,
+    orientedWidth: Int,
+    orientedHeight: Int,
     prefer1D: Boolean,
-  ): Barcode? {
-    val valid = barcodes.filter { !it.rawValue.isNullOrBlank() }
-    if (valid.isEmpty()) return null
-    if (valid.size == 1) return valid.first()
+  ): BarcodeSelection {
+    val nonBlank = barcodes.filter { !it.rawValue.isNullOrBlank() }
+    if (nonBlank.isEmpty()) return BarcodeSelection(null, hadEdgeClipped1D = false)
 
-    return valid.minByOrNull { barcode ->
+    var clipped1D = false
+    val unclipped = nonBlank.filter { barcode ->
+      if (!is1DRetailFormat(barcode.format)) return@filter true
+      val safe = isInsideSafe1DBounds(barcode, orientedWidth, orientedHeight)
+      if (!safe) clipped1D = true
+      safe
+    }
+    if (unclipped.isEmpty()) return BarcodeSelection(null, hadEdgeClipped1D = clipped1D)
+    if (unclipped.size == 1) return BarcodeSelection(unclipped.first(), hadEdgeClipped1D = false)
+
+    val best = unclipped.minByOrNull { barcode ->
       val box = barcode.boundingBox ?: return@minByOrNull Double.MAX_VALUE
       val dist = hypot(box.exactCenterX() - centerX, box.exactCenterY() - centerY)
       if (prefer1D && is1DRetailFormat(barcode.format)) dist * 0.28 else dist
+    }
+    return BarcodeSelection(best, hadEdgeClipped1D = false)
+  }
+
+  private fun isInsideSafe1DBounds(
+    barcode: Barcode,
+    orientedWidth: Int,
+    orientedHeight: Int,
+  ): Boolean {
+    val box = barcode.boundingBox ?: return true
+    if (box.width() < 20 && box.height() < 20) return false
+    val marginX = maxOf(6, (orientedWidth * 0.025f).toInt())
+    val marginY = maxOf(6, (orientedHeight * 0.025f).toInt())
+    return if (box.width() >= box.height()) {
+      box.left >= marginX && box.right <= orientedWidth - marginX
+    } else {
+      box.top >= marginY && box.bottom <= orientedHeight - marginY
     }
   }
 
