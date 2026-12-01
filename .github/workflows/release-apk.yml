@@ -109,9 +109,7 @@ jobs:
             Installable Android release build of **LumaScan ${{ github.ref_name }}** (`com.lumascan.scanner`).
 
             ### Highlights
-            - **v0.1-Class Instant Accuracy + Smart Reset:** Defaults to crisp raw Y-plane luminance (`AUTO` rescues only stubborn dim/low-contrast frames via alternating passes) and automatically resets zoom & EV back to `1.5x` baseline between items so zoom never stays stuck.
-            - **Real Battery Optimization:** Uses adaptive `~9–18 FPS` idle/burst throttling (`Battery Saver` default), removes redundant AF polling sweeps, clears analyzer callbacks when Hold-locked, and unbinds the camera completely during idle standby.
-            - **Zero-Duplicate Practical Workflow:** Defaults to hardware-trigger **Hold** mode (tap viewfinder, "Scan Next", or Volume buttons) plus a **Leave View Gate** in Continuous mode so holding a product never double-scans.
-            - **Simple Operator UI + Local Item Mapping:** Label any barcode with a custom Item Name, SKU/Category, Unit/Price, and Notes, then save directly to **`Downloads/LumaScan/`** as **CSV** (primary) or JSON.
-            - **Standalone & Integrable:** Clean `com.lumascan.scanner.ACTION_SCAN` Intent contract and Wi-Fi POS pairing bridge ready for independent inventory apps.
+            - **Zero Partial / Half-Read Barcodes:** Adds multi-frame verification consensus (`2-of-2` for retail checksum/2D formats, `3-of-3` for weak formats), 1D quiet-zone border clipping guard, shared CameraX `ViewPort` alignment, and default filtering of check-digitless `ITF` / `Code-39` half-slices.
+            - **Catalog Mode (Mapped Items Only) & Bulk CSV Import:** Import store SKU sheets via CSV in History and toggle **Catalog Mode** in Settings so daily operators ignore unmapped stray/partial barcodes automatically.
+            - **Quick `+1` Tally & Deeper Battery Savings:** Add quantity directly from the locked Hold card, freezes 60Hz reticle animation while on Hold, debounces history writes during rapid scanning, and adds offline HTTP retry queuing for local Wi-Fi POS delivery.
           files: build-artifacts/*.apk

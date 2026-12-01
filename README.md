@@ -8,7 +8,7 @@ Built to scan glossy, curved, distant, or poorly lit product barcodes quickly wi
 
 ## Install on Android
 
-1. Download **`LumaScan-v0.5.0.apk`** from **[Releases](https://github.com/dahalsandesh/LumaScan/releases/tag/v0.5.0)**.
+1. Download **`LumaScan-v0.6.0.apk`** from **[Releases](https://github.com/dahalsandesh/LumaScan/releases/tag/v0.6.0)**.
 2. Open the `.apk` on your phone (allow **Install unknown apps** if Android asks).
 3. Grant Camera permission and scan — decoding runs 100% offline on the device.
 
@@ -16,9 +16,9 @@ Built to scan glossy, curved, distant, or poorly lit product barcodes quickly wi
 
 ## Everyday Workflow (Simple Operator UI)
 
-- **Hold Trigger Mode (Default):** Point at a barcode -> instant scan -> locks in `HOLD` with beep, vibration, and green reticle pulse while pausing camera analysis to save battery and prevent accidental duplicates. Tap anywhere on the screen, tap **Scan Next**, or press **Volume Up/Down** to scan the next item.
-- **Continuous Mode (`Leave View Gate`):** Switch to `CONT` in the bottom bar for hands-free conveyor scanning. The same barcode stays suppressed until it actually leaves the frame (~450ms) so holding an item never double-scans.
-- **Map Item Names & Download CSV:** Tap **Map Item** on any scan or in History to assign an **Item Name**, **SKU / Category**, **Unit / Price**, and **Notes** locally. Tap **Download CSV** to save directly to **`Downloads/LumaScan/`** (ready for Excel or Google Sheets).
+- **Hold Trigger Mode (Default):** Point at a barcode -> multi-frame verified scan -> locks in `HOLD` with beep, vibration, and `+1` quick-count button while pausing camera analysis & reticle animations to save battery. Tap anywhere on the screen, tap **Scan Next**, or press **Volume Up/Down** to scan the next item.
+- **Anti-Partial & Catalog Mode:** Built-in 2-frame consensus (`3-frame` for warehouse cartons) + crop-border quiet-zone guard rejects cropped half-barcodes. Enable **Catalog Mode (Mapped Items Only)** in Settings so staff only accept known saved products.
+- **Map Item Names, Bulk Import & Download CSV:** Tap **Map Item** (or **Import** in History to load a SKU CSV sheet) to store **Item Name**, **SKU / Category**, **Unit / Price**, and **Notes** locally, then tap **Download CSV** to save directly to **`Downloads/LumaScan/`**.
 
 ---
 
@@ -79,6 +79,7 @@ python3 tools/desktop-receiver/receiver.py --port 8080 --ws
 ```
 
 Keep your phone and laptop on the same Wi-Fi, open **Settings -> Scan Pairing QR**, and point at the terminal QR.
+Once paired, open **`http://localhost:8080`** in your laptop browser for the live auto-updating **Web POS Dashboard** (item names, SKU counts, audio beep toggle, CSV download, and real-time stream).
 
 ---
 
