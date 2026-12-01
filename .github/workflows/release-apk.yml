@@ -109,9 +109,9 @@ jobs:
             Installable Android release build of **LumaScan ${{ github.ref_name }}** (`com.lumascan.scanner`).
 
             ### Highlights
-            - **Fixed Release Launch Crash:** Preserved Firebase/ML Kit `ComponentRegistrar` constructors under R8 Full Mode shrinking so minified release builds launch reliably.
-            - **Lean High-Speed Engine:** Removed Room DB, GS1 origin lookup, and online product API calls for minimal battery/memory footprint and pure 1D/2D scan speed (`8 FPS` idle -> automatic `~20 FPS` burst lock-on when barcode bars enter the reticle).
-            - **Auto-Adaptive Vision:** Automatically adjusts Y-plane contrast, anti-glare EV, distant zoom, auto-torch, and 1D retail format priority.
-            - **Clean Everyday UI + Developer Mode:** Simple daily scanner deck by default; toggle **Developer & Advanced Settings** for manual overrides, live telemetry, and trial laser-flash pulse.
-            - **Inventory & POS Integration Ready:** Batch/Inventory Count (`CSV` / `JSON` export), Gallery scan, Volume trigger, and 1-tap Desktop QR pairing.
+            - **v0.1-Class Instant Accuracy + Smart Reset:** Defaults to crisp raw Y-plane luminance (`AUTO` rescues only stubborn dim/low-contrast frames via alternating passes) and automatically resets zoom & EV back to `1.5x` baseline between items so zoom never stays stuck.
+            - **Real Battery Optimization:** Uses adaptive `~9–18 FPS` idle/burst throttling (`Battery Saver` default), removes redundant AF polling sweeps, clears analyzer callbacks when Hold-locked, and unbinds the camera completely during idle standby.
+            - **Zero-Duplicate Practical Workflow:** Defaults to hardware-trigger **Hold** mode (tap viewfinder, "Scan Next", or Volume buttons) plus a **Leave View Gate** in Continuous mode so holding a product never double-scans.
+            - **Simple Operator UI + Local Item Mapping:** Label any barcode with a custom Item Name, SKU/Category, Unit/Price, and Notes, then save directly to **`Downloads/LumaScan/`** as **CSV** (primary) or JSON.
+            - **Standalone & Integrable:** Clean `com.lumascan.scanner.ACTION_SCAN` Intent contract and Wi-Fi POS pairing bridge ready for independent inventory apps.
           files: build-artifacts/*.apk
