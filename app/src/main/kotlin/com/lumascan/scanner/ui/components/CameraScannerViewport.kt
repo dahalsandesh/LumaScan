@@ -39,11 +39,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lumascan.scanner.engine.BarcodeAnalyzer
 import com.lumascan.scanner.engine.DetectedBarcode
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
+import com.lumascan.scanner.model.CameraPowerProfile
 import com.lumascan.scanner.model.ContrastMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
@@ -59,6 +61,7 @@ fun CameraScannerViewport(
   defaultLaunchZoom: Float,
   autoZoomEnabled: Boolean,
   manualZoomNonce: Long,
+  cameraPowerProfile: CameraPowerProfile,
   flashMode: FlashMode,
   contrastMode: ContrastMode,
   monochromePreviewInHighContrast: Boolean,
@@ -66,24 +69,30 @@ fun CameraScannerViewport(
   manualEvSteps: Int,
   capabilities: CameraCapabilities,
   barcodeFormatMode: BarcodeFormatMode,
+  isHoldLocked: Boolean,
   isAnalysisPaused: Boolean,
+  isCameraUnbound: Boolean,
   focusTriggerNonce: Long,
+  resetItemNonce: Long,
   flashPulseNonce: Long,
   desiredEvIndex: Int,
   onManualZoomChanged: (Float) -> Unit,
   onAutoZoomRequested: (Float) -> Unit,
   onCapabilitiesResolved: (CameraCapabilities) -> Unit,
   onBarcodeDetected: (DetectedBarcode) -> Unit,
+  onFrameBarcodesObserved: (Set<Pair<String, String>>, Long) -> Unit,
   onTelemetryUpdated: (TelemetryState) -> Unit,
   onTorchActiveChanged: (Boolean) -> Unit,
   onAdaptiveEvChanged: (Int) -> Unit,
   onTapFocus: (Offset) -> Unit,
+  onTapWhileHold: () -> Unit,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val viewConfig = LocalViewConfiguration.current
 
   val currentOnBarcodeDetected by rememberUpdatedState(onBarcodeDetected)
+  val currentOnFrameBarcodes by rememberUpdatedState(onFrameBarcodesObserved)
   val currentOnTelemetryUpdated by rememberUpdatedState(onTelemetryUpdated)
   val currentOnTorchActiveChanged by rememberUpdatedState(onTorchActiveChanged)
   val currentOnAdaptiveEvChanged by rememberUpdatedState(onAdaptiveEvChanged)
@@ -91,7 +100,10 @@ fun CameraScannerViewport(
   val currentOnAutoZoomRequested by rememberUpdatedState(onAutoZoomRequested)
   val currentOnCapabilities by rememberUpdatedState(onCapabilitiesResolved)
   val currentOnTapFocus by rememberUpdatedState(onTapFocus)
+  val currentOnTapWhileHold by rememberUpdatedState(onTapWhileHold)
   val currentDesiredZoom by rememberUpdatedState(desiredZoomRatio)
+  val currentIsHoldLocked by rememberUpdatedState(isHoldLocked)
+  val currentIsAnalysisPaused by rememberUpdatedState(isAnalysisPaused)
 
   val analyzerExecutor = remember { Executors.newSingleThreadExecutor() }
   val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
@@ -99,7 +111,7 @@ fun CameraScannerViewport(
   var boundCamera by remember { mutableStateOf<Camera?>(null) }
   var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
   var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
-  var lastManualFocusMs by remember { mutableLongStateOf(0L) }
+  var imageAnalysisRef by remember { mutableStateOf<ImageAnalysis?>(null) }
   var lastFlashStrobeMs by remember { mutableLongStateOf(0L) }
   var torchRequested by remember { mutableStateOf(false) }
 
@@ -125,6 +137,9 @@ fun CameraScannerViewport(
     BarcodeAnalyzer(
       onBarcodeDetected = { detected ->
         mainExecutor.execute { currentOnBarcodeDetected(detected) }
+      },
+      onFrameBarcodesObserved = { observed, nowMs ->
+        currentOnFrameBarcodes(observed, nowMs)
       },
       onTelemetryUpdated = { telemetry ->
         mainExecutor.execute { currentOnTelemetryUpdated(telemetry) }
@@ -152,6 +167,10 @@ fun CameraScannerViewport(
     analyzer.contrastMode = contrastMode
   }
 
+  LaunchedEffect(cameraPowerProfile) {
+    analyzer.cameraPowerProfile = cameraPowerProfile
+  }
+
   LaunchedEffect(flashMode) {
     analyzer.flashMode = flashMode
   }
@@ -177,11 +196,59 @@ fun CameraScannerViewport(
     }
   }
 
-  LaunchedEffect(isAnalysisPaused) {
-    analyzer.isPaused = isAnalysisPaused
+  LaunchedEffect(resetItemNonce) {
+    if (resetItemNonce > 0L) {
+      analyzer.resetForNextItem()
+    }
   }
 
-  // Only show monochrome preview when Developer Force High-Contrast + Mono Preview are enabled
+  // Bind or completely unbind camera hardware when entering/exiting Idle Standby
+  LaunchedEffect(previewViewRef, cameraProviderRef, isCameraUnbound, lifecycleOwner) {
+    val provider = cameraProviderRef ?: return@LaunchedEffect
+    val previewView = previewViewRef ?: return@LaunchedEffect
+
+    if (isCameraUnbound) {
+      runCatching {
+        imageAnalysisRef?.clearAnalyzer()
+        analyzer.isPaused = true
+        analyzer.resetControllers()
+        torchRequested = false
+        boundCamera?.cameraControl?.enableTorch(false)
+        currentOnTorchActiveChanged(false)
+        provider.unbindAll()
+      }
+      boundCamera = null
+      imageAnalysisRef = null
+      return@LaunchedEffect
+    }
+
+    val session = bindCameraSession(
+      cameraProvider = provider,
+      lifecycleOwner = lifecycleOwner,
+      previewView = previewView,
+      analyzer = analyzer,
+      analyzerExecutor = analyzerExecutor,
+      attachAnalyzerImmediately = !currentIsAnalysisPaused,
+      initialZoom = currentDesiredZoom,
+      onCapabilities = currentOnCapabilities,
+    )
+    boundCamera = session?.camera
+    imageAnalysisRef = session?.imageAnalysis
+  }
+
+  // Clear/restore analyzer dynamically when Hold-locked or modal sheet opens
+  LaunchedEffect(imageAnalysisRef, isAnalysisPaused, isCameraUnbound) {
+    val analysis = imageAnalysisRef ?: return@LaunchedEffect
+    if (isAnalysisPaused || isCameraUnbound) {
+      analyzer.isPaused = true
+      analysis.clearAnalyzer()
+    } else {
+      analyzer.isPaused = false
+      analysis.setAnalyzer(analyzerExecutor, analyzer)
+    }
+  }
+
+  // Toggle monochrome preview only when Developer Force High-Contrast + Mono Preview are enabled
   LaunchedEffect(previewViewRef, contrastMode, monochromePreviewInHighContrast) {
     val pv = previewViewRef ?: return@LaunchedEffect
     if (contrastMode == ContrastMode.FORCE_HIGH && monochromePreviewInHighContrast) {
@@ -191,28 +258,28 @@ fun CameraScannerViewport(
     }
   }
 
-  // Apply torch state; force OFF immediately whenever analysis is paused (standby or modal sheet)
-  LaunchedEffect(boundCamera, torchRequested, isAnalysisPaused) {
+  // Apply torch state; force OFF immediately whenever paused or unbound
+  LaunchedEffect(boundCamera, torchRequested, isAnalysisPaused, isCameraUnbound) {
     val cam = boundCamera ?: return@LaunchedEffect
-    val shouldEnable = torchRequested && !isAnalysisPaused
+    val shouldEnable = torchRequested && !isAnalysisPaused && !isCameraUnbound
     if (cam.cameraInfo.hasFlashUnit()) {
       cam.cameraControl.enableTorch(shouldEnable)
     }
     currentOnTorchActiveChanged(shouldEnable)
   }
 
-  // Developer Trial: crisp 55ms LED confirmation strobe on scan decode (battery rate-limited)
+  // Developer-only LED confirmation strobe (rate-limited, off by default for battery life)
   LaunchedEffect(boundCamera, flashPulseNonce) {
     val cam = boundCamera ?: return@LaunchedEffect
     if (flashPulseNonce <= 0L || !cam.cameraInfo.hasFlashUnit()) return@LaunchedEffect
     val now = SystemClock.elapsedRealtime()
-    if (torchRequested || isAnalysisPaused || (now - lastFlashStrobeMs) < 600L) return@LaunchedEffect
+    if (torchRequested || isCameraUnbound || (now - lastFlashStrobeMs) < 600L) return@LaunchedEffect
     lastFlashStrobeMs = now
     try {
       cam.cameraControl.enableTorch(true)
       kotlinx.coroutines.delay(55L)
     } finally {
-      if (!torchRequested) {
+      if (!torchRequested && !isCameraUnbound) {
         cam.cameraControl.enableTorch(false)
       }
     }
@@ -238,7 +305,7 @@ fun CameraScannerViewport(
     }
   }
 
-  // Apply zoom changes and re-lock center AF after zoom settles
+  // Apply zoom ratio cleanly without interrupting continuous AF with forced re-metering sweeps
   LaunchedEffect(boundCamera, desiredZoomRatio) {
     val cam = boundCamera ?: return@LaunchedEffect
     val zoomState = cam.cameraInfo.zoomState.value
@@ -246,29 +313,17 @@ fun CameraScannerViewport(
     val maxZ = zoomState?.maxZoomRatio ?: 4.0f
     val clamped = desiredZoomRatio.coerceIn(minZ, maxZ)
     cam.cameraControl.setZoomRatio(clamped)
-
-    kotlinx.coroutines.delay(180L)
-    triggerCenterFocus(cam, previewViewRef)
   }
 
-  // Continuous center-weighted AF maintenance while actively scanning
-  LaunchedEffect(boundCamera, isAnalysisPaused) {
-    val cam = boundCamera ?: return@LaunchedEffect
-    while (!isAnalysisPaused) {
-      kotlinx.coroutines.delay(3_800L)
-      val sinceManual = SystemClock.elapsedRealtime() - lastManualFocusMs
-      if (sinceManual > 3_200L) {
-        triggerCenterFocus(cam, previewViewRef)
-      }
-    }
-  }
-
-  // Release torch when lifecycle pauses / backgrounded
+  // Release torch & analyzer cleanly when app goes to background
   DisposableEffect(lifecycleOwner, boundCamera) {
+    var pausedByLifecycle = false
     val observer = LifecycleEventObserver { _, event ->
       when (event) {
         Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+          pausedByLifecycle = true
           analyzer.isPaused = true
+          imageAnalysisRef?.clearAnalyzer()
           analyzer.resetControllers()
           torchRequested = false
           currentOnTorchActiveChanged(false)
@@ -276,8 +331,15 @@ fun CameraScannerViewport(
         }
 
         Lifecycle.Event.ON_RESUME -> {
-          analyzer.isPaused = isAnalysisPaused
-          boundCamera?.let { triggerCenterFocus(it, previewViewRef) }
+          if (pausedByLifecycle) {
+            pausedByLifecycle = false
+            val paused = currentIsAnalysisPaused
+            analyzer.isPaused = paused
+            if (!paused) {
+              imageAnalysisRef?.setAnalyzer(analyzerExecutor, analyzer)
+              boundCamera?.let { triggerCenterFocus(it, previewViewRef) }
+            }
+          }
         }
 
         else -> Unit
@@ -332,19 +394,22 @@ fun CameraScannerViewport(
             } else {
               val elapsed = SystemClock.elapsedRealtime() - downTimeMs
               if (!hasPinchZoomed && maxPointerDistance <= viewConfig.touchSlop && elapsed < 360L) {
-                val cam = boundCamera
-                val pv = previewViewRef
-                if (cam != null && pv != null) {
-                  lastManualFocusMs = SystemClock.elapsedRealtime()
-                  val point = pv.meteringPointFactory.createPoint(downPosition.x, downPosition.y)
-                  val action = FocusMeteringAction.Builder(
-                    point,
-                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
-                  )
-                    .setAutoCancelDuration(4, TimeUnit.SECONDS)
-                    .build()
-                  cam.cameraControl.startFocusAndMetering(action)
-                  currentOnTapFocus(downPosition)
+                if (currentIsHoldLocked) {
+                  currentOnTapWhileHold()
+                } else {
+                  val cam = boundCamera
+                  val pv = previewViewRef
+                  if (cam != null && pv != null) {
+                    val point = pv.meteringPointFactory.createPoint(downPosition.x, downPosition.y)
+                    val action = FocusMeteringAction.Builder(
+                      point,
+                      FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                    )
+                      .setAutoCancelDuration(4, TimeUnit.SECONDS)
+                      .build()
+                    cam.cameraControl.startFocusAndMetering(action)
+                    currentOnTapFocus(downPosition)
+                  }
                 }
               }
               break
@@ -364,93 +429,7 @@ fun CameraScannerViewport(
           val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
           cameraProviderFuture.addListener(
             {
-              val cameraProvider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
-              cameraProviderRef = cameraProvider
-
-              // Cap ImageAnalysis strictly at <= 720p for thermal & battery efficiency
-              val analysisResolutionSelector = ResolutionSelector.Builder()
-                .setResolutionStrategy(
-                  ResolutionStrategy(
-                    Size(1280, 720),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
-                  ),
-                )
-                .build()
-
-              val previewResolutionSelector = ResolutionSelector.Builder()
-                .setResolutionStrategy(
-                  ResolutionStrategy(
-                    Size(1280, 720),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                  ),
-                )
-                .build()
-
-              val preview = Preview.Builder()
-                .setResolutionSelector(previewResolutionSelector)
-                .build()
-                .also { it.surfaceProvider = surfaceProvider }
-
-              val imageAnalysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                .setResolutionSelector(analysisResolutionSelector)
-                .build()
-                .also { it.setAnalyzer(analyzerExecutor, analyzer) }
-
-              runCatching {
-                cameraProvider.unbindAll()
-                val camera = cameraProvider.bindToLifecycle(
-                  lifecycleOwner,
-                  CameraSelector.DEFAULT_BACK_CAMERA,
-                  preview,
-                  imageAnalysis,
-                )
-                boundCamera = camera
-
-                val expState = camera.cameraInfo.exposureState
-                val zoomVal = camera.cameraInfo.zoomState.value
-                val minZ = zoomVal?.minZoomRatio ?: 1.0f
-                val maxZ = zoomVal?.maxZoomRatio ?: 4.0f
-                val initialZoom = currentDesiredZoom.coerceIn(minZ, maxZ)
-
-                camera.cameraControl.setZoomRatio(initialZoom)
-
-                currentOnCapabilities(
-                  CameraCapabilities(
-                    minZoomRatio = minZ,
-                    maxZoomRatio = maxZ,
-                    currentZoomRatio = initialZoom,
-                    hasFlashUnit = camera.cameraInfo.hasFlashUnit(),
-                    evSupported = expState.isExposureCompensationSupported,
-                    evMinIndex = expState.exposureCompensationRange.lower,
-                    evMaxIndex = expState.exposureCompensationRange.upper,
-                    evStep = expState.exposureCompensationStep.toFloat(),
-                    activeEvIndex = expState.exposureCompensationIndex,
-                  ),
-                )
-
-                camera.cameraInfo.zoomState.observe(lifecycleOwner) { z ->
-                  if (z != null) {
-                    val curExp = camera.cameraInfo.exposureState
-                    currentOnCapabilities(
-                      CameraCapabilities(
-                        minZoomRatio = z.minZoomRatio,
-                        maxZoomRatio = z.maxZoomRatio,
-                        currentZoomRatio = z.zoomRatio,
-                        hasFlashUnit = camera.cameraInfo.hasFlashUnit(),
-                        evSupported = curExp.isExposureCompensationSupported,
-                        evMinIndex = curExp.exposureCompensationRange.lower,
-                        evMaxIndex = curExp.exposureCompensationRange.upper,
-                        evStep = curExp.exposureCompensationStep.toFloat(),
-                        activeEvIndex = curExp.exposureCompensationIndex,
-                      ),
-                    )
-                  }
-                }
-
-                triggerCenterFocus(camera, this)
-              }
+              cameraProviderRef = runCatching { cameraProviderFuture.get() }.getOrNull()
             },
             mainExecutor,
           )
@@ -463,6 +442,110 @@ fun CameraScannerViewport(
       },
     )
   }
+}
+
+private data class BoundCameraSession(
+  val camera: Camera,
+  val imageAnalysis: ImageAnalysis,
+)
+
+private fun bindCameraSession(
+  cameraProvider: ProcessCameraProvider,
+  lifecycleOwner: LifecycleOwner,
+  previewView: PreviewView,
+  analyzer: ImageAnalysis.Analyzer,
+  analyzerExecutor: java.util.concurrent.Executor,
+  attachAnalyzerImmediately: Boolean,
+  initialZoom: Float,
+  onCapabilities: (CameraCapabilities) -> Unit,
+): BoundCameraSession? {
+  val analysisResolutionSelector = ResolutionSelector.Builder()
+    .setResolutionStrategy(
+      ResolutionStrategy(
+        Size(1280, 720),
+        ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+      ),
+    )
+    .build()
+
+  val previewResolutionSelector = ResolutionSelector.Builder()
+    .setResolutionStrategy(
+      ResolutionStrategy(
+        Size(1280, 720),
+        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+      ),
+    )
+    .build()
+
+  val preview = Preview.Builder()
+    .setResolutionSelector(previewResolutionSelector)
+    .build()
+    .also { it.surfaceProvider = previewView.surfaceProvider }
+
+  val imageAnalysis = ImageAnalysis.Builder()
+    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+    .setResolutionSelector(analysisResolutionSelector)
+    .build()
+    .also {
+      if (attachAnalyzerImmediately) {
+        it.setAnalyzer(analyzerExecutor, analyzer)
+      }
+    }
+
+  return runCatching {
+    cameraProvider.unbindAll()
+    val camera = cameraProvider.bindToLifecycle(
+      lifecycleOwner,
+      CameraSelector.DEFAULT_BACK_CAMERA,
+      preview,
+      imageAnalysis,
+    )
+
+    val expState = camera.cameraInfo.exposureState
+    val zoomVal = camera.cameraInfo.zoomState.value
+    val minZ = zoomVal?.minZoomRatio ?: 1.0f
+    val maxZ = zoomVal?.maxZoomRatio ?: 4.0f
+    val safeInitialZoom = initialZoom.coerceIn(minZ, maxZ)
+
+    camera.cameraControl.setZoomRatio(safeInitialZoom)
+
+    onCapabilities(
+      CameraCapabilities(
+        minZoomRatio = minZ,
+        maxZoomRatio = maxZ,
+        currentZoomRatio = safeInitialZoom,
+        hasFlashUnit = camera.cameraInfo.hasFlashUnit(),
+        evSupported = expState.isExposureCompensationSupported,
+        evMinIndex = expState.exposureCompensationRange.lower,
+        evMaxIndex = expState.exposureCompensationRange.upper,
+        evStep = expState.exposureCompensationStep.toFloat(),
+        activeEvIndex = expState.exposureCompensationIndex,
+      ),
+    )
+
+    camera.cameraInfo.zoomState.observe(lifecycleOwner) { z ->
+      if (z != null) {
+        val curExp = camera.cameraInfo.exposureState
+        onCapabilities(
+          CameraCapabilities(
+            minZoomRatio = z.minZoomRatio,
+            maxZoomRatio = z.maxZoomRatio,
+            currentZoomRatio = z.zoomRatio,
+            hasFlashUnit = camera.cameraInfo.hasFlashUnit(),
+            evSupported = curExp.isExposureCompensationSupported,
+            evMinIndex = curExp.exposureCompensationRange.lower,
+            evMaxIndex = curExp.exposureCompensationRange.upper,
+            evStep = curExp.exposureCompensationStep.toFloat(),
+            activeEvIndex = curExp.exposureCompensationIndex,
+          ),
+        )
+      }
+    }
+
+    triggerCenterFocus(camera, previewView)
+    BoundCameraSession(camera = camera, imageAnalysis = imageAnalysis)
+  }.getOrNull()
 }
 
 private fun triggerCenterFocus(camera: Camera, previewView: PreviewView?) {

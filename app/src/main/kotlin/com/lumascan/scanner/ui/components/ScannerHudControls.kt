@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Exposure
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
@@ -59,6 +60,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -83,6 +85,7 @@ import com.lumascan.scanner.model.CameraCapabilities
 import com.lumascan.scanner.model.ContrastMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
+import com.lumascan.scanner.model.MappedItem
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.model.ScannerPreferences
@@ -164,7 +167,8 @@ fun TopScannerHud(
                 isPairingQrMode -> "PAIR QR"
                 isHoldLocked -> "HOLD"
                 preferences.developerModeEnabled -> preferences.barcodeFormatMode.shortLabel
-                else -> "AUTO"
+                preferences.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD -> "READY"
+                else -> "CONT"
               },
               style = MonoCodeStyle.copy(fontSize = 11.sp),
               color = when {
@@ -176,7 +180,7 @@ fun TopScannerHud(
           }
         }
 
-        // Keep standard user view clutter-free; only show essential active cues (LED / Auto-Zoom)
+        // Keep standard user HUD quiet; only show active torch cue or Developer telemetry badges
         Row(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically,
@@ -189,13 +193,6 @@ fun TopScannerHud(
             )
           }
 
-          if (telemetry.autoZoomActive && !preferences.developerModeEnabled) {
-            StatusMicroBadge(
-              text = String.format(Locale.US, "AUTO %.1fx", currentZoomRatio),
-              accentColor = CyanInfo,
-            )
-          }
-
           if (preferences.developerModeEnabled) {
             StatusMicroBadge(
               text = String.format(Locale.US, "%.1fx", currentZoomRatio),
@@ -203,7 +200,7 @@ fun TopScannerHud(
             )
             if (telemetry.autoContrastActive) {
               StatusMicroBadge(
-                text = String.format(Locale.US, "STRETCH %.1fx", telemetry.autoContrastGain),
+                text = String.format(Locale.US, "RESCUE %.1fx", telemetry.autoContrastGain),
                 accentColor = EmeraldLaser,
                 containerColor = EmeraldDim.copy(alpha = 0.85f),
               )
@@ -322,9 +319,11 @@ fun TopScannerHud(
 fun FloatingScanResultCard(
   modifier: Modifier = Modifier,
   scanRecord: ScanRecord?,
+  mappedItem: MappedItem?,
   isHoldLocked: Boolean,
   onCopy: (ScanRecord) -> Unit,
   onShare: (ScanRecord) -> Unit,
+  onEditMapping: (ScanRecord) -> Unit,
   onResumeHold: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -417,6 +416,32 @@ fun FloatingScanResultCard(
             }
           }
 
+          if (mappedItem != null && mappedItem.name.isNotBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                text = mappedItem.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = EmeraldLaser,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              val details = listOfNotNull(
+                mappedItem.categoryOrSku.takeIf { it.isNotBlank() },
+                mappedItem.unitOrPrice.takeIf { it.isNotBlank() },
+                mappedItem.notes.takeIf { it.isNotBlank() },
+              ).joinToString(" · ")
+              if (details.isNotBlank()) {
+                Text(
+                  text = details,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextSecondary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+
           Text(
             text = scanRecord.code,
             style = MonoCodeStyle.copy(fontSize = 17.sp),
@@ -425,30 +450,59 @@ fun FloatingScanResultCard(
             overflow = TextOverflow.Ellipsis,
           )
 
-          if (isHoldLocked) {
-            Button(
-              onClick = onResumeHold,
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedButton(
+              onClick = { onEditMapping(scanRecord) },
               modifier = Modifier
-                .fillMaxWidth()
+                .weight(if (isHoldLocked) 0.9f else 1f)
                 .height(40.dp),
               shape = RoundedCornerShape(12.dp),
-              colors = ButtonDefaults.buttonColors(
-                containerColor = EmeraldLaser,
-                contentColor = ObsidianBg,
-              ),
-              contentPadding = PaddingValues(horizontal = 16.dp),
+              border = BorderStroke(1.dp, SlateBorder),
+              contentPadding = PaddingValues(horizontal = 10.dp),
             ) {
               Icon(
-                imageVector = Icons.Rounded.PlayArrow,
+                imageVector = Icons.Rounded.Edit,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp),
+                tint = TextPrimary,
+                modifier = Modifier.size(16.dp),
               )
               Spacer(modifier = Modifier.width(6.dp))
               Text(
-                text = "Scan Next",
+                text = if (mappedItem != null) "Edit Item" else "Map Item",
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
               )
+            }
+
+            if (isHoldLocked) {
+              Button(
+                onClick = onResumeHold,
+                modifier = Modifier
+                  .weight(1.3f)
+                  .height(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = EmeraldLaser,
+                  contentColor = ObsidianBg,
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.PlayArrow,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = "Scan Next",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+              }
             }
           }
         }
@@ -545,7 +599,7 @@ fun BottomControlDeck(
     val raw = if (preferences.developerModeEnabled) {
       listOf(1.0f, 1.5f, 2.0f, 3.0f)
     } else {
-      listOf(1.0f, 1.5f, 2.5f)
+      listOf(1.0f, 1.5f, 2.0f)
     }
     raw.filter {
       it >= capabilities.minZoomRatio - 0.05f && it <= capabilities.maxZoomRatio + 0.05f

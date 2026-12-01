@@ -9,6 +9,8 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import com.lumascan.scanner.data.ExportedDownloadResult
+import com.lumascan.scanner.data.MappedItemRepository
 import com.lumascan.scanner.data.ScanHistoryRepository
 import com.lumascan.scanner.data.ScanHistorySerializer
 import com.lumascan.scanner.data.ScannerPreferencesRepository
@@ -20,10 +22,13 @@ import com.lumascan.scanner.feedback.ScanFeedbackManager
 import com.lumascan.scanner.model.AggregatedScanItem
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
+import com.lumascan.scanner.model.CameraPowerProfile
 import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.DuplicateGateMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.FlashMode
 import com.lumascan.scanner.model.FocusRingState
+import com.lumascan.scanner.model.MappedItem
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScanRecord
 import com.lumascan.scanner.model.ScannerPreferences
@@ -51,6 +56,7 @@ import kotlinx.coroutines.withContext
 class ScannerViewModel(application: Application) : AndroidViewModel(application) {
   private val preferencesRepository = ScannerPreferencesRepository(application)
   private val historyRepository = ScanHistoryRepository(application)
+  private val mappedItemRepository = MappedItemRepository(application)
   private val feedbackManager = ScanFeedbackManager(application)
   private val webhookClient = ScanWebhookClient()
   private val deduplicator = ScanDeduplicator()
@@ -97,6 +103,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       initialValue = emptyList(),
     )
 
+  val mappedItems: StateFlow<Map<String, MappedItem>> = mappedItemRepository.items
+
   private val _telemetry = MutableStateFlow(TelemetryState())
   val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
 
@@ -136,8 +144,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   private val _focusTriggerNonce = MutableStateFlow(0L)
   val focusTriggerNonce: StateFlow<Long> = _focusTriggerNonce.asStateFlow()
 
+  private val _resetItemNonce = MutableStateFlow(0L)
+  val resetItemNonce: StateFlow<Long> = _resetItemNonce.asStateFlow()
+
   private val _isTorchCurrentlyActive = MutableStateFlow(false)
   val isTorchCurrentlyActive: StateFlow<Boolean> = _isTorchCurrentlyActive.asStateFlow()
+
+  private val _externalResultScan = MutableSharedFlow<ScanRecord>(extraBufferCapacity = 1)
+  val externalResultScan: SharedFlow<ScanRecord> = _externalResultScan.asSharedFlow()
 
   private val _uiMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
   val uiMessages: SharedFlow<String> = _uiMessages.asSharedFlow()
@@ -147,43 +161,54 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   private var autoDismissPillJob: Job? = null
   private var lastActivityElapsedMs: Long = SystemClock.elapsedRealtime()
   private var anySheetOpen: Boolean = false
+  private var externalCallerMode: Boolean = false
 
   init {
     viewModelScope.launch {
       val initialPrefs = preferencesRepository.preferencesFlow.first()
       _desiredZoomRatio.value = initialPrefs.defaultZoomRatio
-      deduplicator.updateCooldown(initialPrefs.duplicateCooldownMs)
+      deduplicator.updateConfig(initialPrefs.duplicateCooldownMs, initialPrefs.duplicateGateMode)
       historyRepository.load()
+      mappedItemRepository.load()
       _isInitialReady.value = true
     }
 
     viewModelScope.launch {
       preferences.collect { prefs ->
-        deduplicator.updateCooldown(prefs.duplicateCooldownMs)
+        deduplicator.updateConfig(prefs.duplicateCooldownMs, prefs.duplicateGateMode)
         if (prefs.alwaysOnMode && _isIdlePaused.value) {
           _isIdlePaused.value = false
         }
       }
     }
 
-    // Auto-idle standby watcher (turns off torch + pauses camera after configurable idle timeout)
+    // Auto-idle standby watcher: unbinds camera completely to preserve battery when unattended
     viewModelScope.launch {
       while (true) {
         delay(1_000L)
         val prefs = preferences.value
         if (!prefs.alwaysOnMode &&
           !_isIdlePaused.value &&
-          !_isHoldLocked.value &&
           !anySheetOpen &&
           !_isPairingQrMode.value
         ) {
           val idleMs = SystemClock.elapsedRealtime() - lastActivityElapsedMs
-          if (idleMs >= prefs.idleTimeoutSeconds * 1_000L) {
+          // Hold locks longer before unbinding preview completely so user can map/check result comfortably
+          val timeoutMs = if (_isHoldLocked.value) {
+            maxOf(prefs.idleTimeoutSeconds, 60) * 1_000L
+          } else {
+            prefs.idleTimeoutSeconds * 1_000L
+          }
+          if (idleMs >= timeoutMs) {
             _isIdlePaused.value = true
           }
         }
       }
     }
+  }
+
+  fun setExternalCallerMode(enabled: Boolean) {
+    externalCallerMode = enabled
   }
 
   fun notifyUserActivity() {
@@ -196,6 +221,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   fun resumeFromIdle() {
     lastActivityElapsedMs = SystemClock.elapsedRealtime()
     _isIdlePaused.value = false
+    resetBaselineOptics()
     _focusTriggerNonce.value += 1L
   }
 
@@ -213,6 +239,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       return
     }
     deduplicator.reset()
+    resetBaselineOptics()
     _focusTriggerNonce.value += 1L
   }
 
@@ -221,10 +248,15 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     _isPairingQrMode.value = true
     _isHoldLocked.value = false
     deduplicator.reset()
+    resetBaselineOptics()
   }
 
   fun cancelPairingQrScan() {
     _isPairingQrMode.value = false
+  }
+
+  fun onFrameBarcodesObserved(observed: Set<Pair<String, String>>, nowMs: Long) {
+    deduplicator.notifyFrameBarcodes(observed, nowMs)
   }
 
   fun onBarcodeDetected(detected: DetectedBarcode) {
@@ -306,7 +338,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       _scannerFlashPulseNonce.value += 1L
     }
 
-    if (prefs.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD) {
+    if (prefs.scanCaptureMode == ScanCaptureMode.SINGLE_HOLD && !externalCallerMode) {
       _isHoldLocked.value = true
     }
 
@@ -319,11 +351,17 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       )
       _latestScan.value = saved
 
+      if (externalCallerMode) {
+        _externalResultScan.tryEmit(saved)
+        return@launch
+      }
+
       if (prefs.webhookEnabled) {
         webhookClient.forwardScan(
           enabled = true,
           rawUrl = prefs.webhookUrl,
           record = saved,
+          mappedItem = mappedItems.value[saved.code],
         )
       }
 
@@ -350,11 +388,20 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+  private fun resetBaselineOptics() {
+    val caps = _cameraCapabilities.value
+    val baselineZoom = preferences.value.defaultZoomRatio.coerceIn(caps.minZoomRatio, caps.maxZoomRatio)
+    _desiredZoomRatio.value = baselineZoom
+    _adaptiveEvSteps.value = 0
+    _resetItemNonce.value += 1L
+  }
+
   fun resumeFromHold() {
     notifyUserActivity()
     _isHoldLocked.value = false
     _latestScan.value = null
     deduplicator.reset()
+    resetBaselineOptics()
   }
 
   fun dismissLatestScanPill() {
@@ -362,6 +409,36 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       resumeFromHold()
     } else {
       _latestScan.value = null
+    }
+  }
+
+  fun saveMappedItem(
+    code: String,
+    name: String,
+    categoryOrSku: String,
+    unitOrPrice: String,
+    notes: String,
+  ) {
+    notifyUserActivity()
+    viewModelScope.launch {
+      val saved = mappedItemRepository.saveMapping(
+        code = code,
+        name = name,
+        categoryOrSku = categoryOrSku,
+        unitOrPrice = unitOrPrice,
+        notes = notes,
+      )
+      _uiMessages.tryEmit(
+        if (saved != null) "Saved mapping: ${saved.name}" else "Removed empty mapping",
+      )
+    }
+  }
+
+  fun deleteMappedItem(code: String) {
+    notifyUserActivity()
+    viewModelScope.launch {
+      mappedItemRepository.deleteMapping(code)
+      _uiMessages.tryEmit("Cleared item mapping")
     }
   }
 
@@ -424,12 +501,13 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       if (enabled) {
         it.copy(developerModeEnabled = true)
       } else {
-        // Restore automatic optimal defaults when exiting Developer Mode
         it.copy(
           developerModeEnabled = false,
           contrastMode = ContrastMode.AUTO,
           evMode = EvMode.AUTO,
           autoZoomEnabled = true,
+          cameraPowerProfile = CameraPowerProfile.BATTERY_SAVER,
+          duplicateGateMode = DuplicateGateMode.SCENE_CLEAR,
           barcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY,
           monochromePreviewInHighContrast = false,
           showTelemetryOverlay = false,
@@ -473,11 +551,6 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     updatePrefs { it.copy(evMode = mode) }
   }
 
-  fun toggleAntiGlareAutoEv() {
-    notifyUserActivity()
-    updatePrefs { it.copy(antiGlareAutoEv = !it.antiGlareAutoEv) }
-  }
-
   fun setActiveEvSteps(steps: Int) {
     notifyUserActivity()
     val caps = _cameraCapabilities.value
@@ -513,8 +586,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   fun toggleScanCaptureMode() {
     notifyUserActivity()
     val next = when (preferences.value.scanCaptureMode) {
-      ScanCaptureMode.CONTINUOUS -> ScanCaptureMode.SINGLE_HOLD
       ScanCaptureMode.SINGLE_HOLD -> ScanCaptureMode.CONTINUOUS
+      ScanCaptureMode.CONTINUOUS -> ScanCaptureMode.SINGLE_HOLD
     }
     if (next == ScanCaptureMode.CONTINUOUS) {
       _isHoldLocked.value = false
@@ -536,6 +609,14 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
   fun setAutoZoomEnabled(enabled: Boolean) {
     updatePrefs { it.copy(autoZoomEnabled = enabled) }
+  }
+
+  fun setCameraPowerProfile(profile: CameraPowerProfile) {
+    updatePrefs { it.copy(cameraPowerProfile = profile) }
+  }
+
+  fun setDuplicateGateMode(mode: DuplicateGateMode) {
+    updatePrefs { it.copy(duplicateGateMode = mode) }
   }
 
   fun setScannerFlashSensationEnabled(enabled: Boolean) {
@@ -606,11 +687,17 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     }
   }
 
+  suspend fun saveToPublicDownloads(isCsv: Boolean, grouped: Boolean): ExportedDownloadResult? =
+    historyRepository.saveToPublicDownloads(isCsv, grouped, mappedItems.value)
+
+  fun buildExportPayload(isCsv: Boolean, grouped: Boolean): Pair<String, String>? =
+    historyRepository.buildExportPayload(isCsv, grouped, mappedItems.value)
+
   suspend fun exportCsvUri(grouped: Boolean): Uri? =
-    historyRepository.exportCsvUri(grouped)
+    historyRepository.exportCsvUri(grouped, mappedItems.value)
 
   suspend fun exportJsonUri(grouped: Boolean): Uri? =
-    historyRepository.exportJsonUri(grouped)
+    historyRepository.exportJsonUri(grouped, mappedItems.value)
 
   fun effectiveEvSteps(): Int {
     val prefs = preferences.value

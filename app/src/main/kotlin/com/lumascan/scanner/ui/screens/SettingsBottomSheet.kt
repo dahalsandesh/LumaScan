@@ -52,7 +52,9 @@ import com.lumascan.scanner.BuildConfig
 import com.lumascan.scanner.R
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.CameraCapabilities
+import com.lumascan.scanner.model.CameraPowerProfile
 import com.lumascan.scanner.model.ContrastMode
+import com.lumascan.scanner.model.DuplicateGateMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.model.ScanCaptureMode
 import com.lumascan.scanner.model.ScannerPreferences
@@ -91,12 +93,14 @@ fun SettingsBottomSheet(
   onTestWebhook: (String) -> Unit,
   onScanPairingQr: () -> Unit,
   onDeveloperModeChanged: (Boolean) -> Unit,
+  onCameraPowerProfileSelected: (CameraPowerProfile) -> Unit,
   onAutoZoomEnabledChanged: (Boolean) -> Unit,
   onDefaultZoomSelected: (Float) -> Unit,
   onContrastModeSelected: (ContrastMode) -> Unit,
   onToggleMonoPreview: (Boolean) -> Unit,
   onEvModeSelected: (EvMode) -> Unit,
   onBarcodeFormatModeSelected: (BarcodeFormatMode) -> Unit,
+  onDuplicateGateModeSelected: (DuplicateGateMode) -> Unit,
   onCooldownChanged: (Long) -> Unit,
   onScannerFlashSensationChanged: (Boolean) -> Unit,
   onTelemetryOverlayChanged: (Boolean) -> Unit,
@@ -213,7 +217,7 @@ fun SettingsBottomSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            listOf(30, 60, 120).forEach { secs ->
+            listOf(30, 45, 60, 120).forEach { secs ->
               FilterChip(
                 selected = preferences.idleTimeoutSeconds == secs,
                 onClick = { onIdleTimeoutSelected(secs) },
@@ -330,6 +334,29 @@ fun SettingsBottomSheet(
 
         AnimatedVisibility(visible = preferences.developerModeEnabled) {
           Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            HorizontalDivider(color = SlateBorder)
+
+            Text(
+              text = "Scanner Power Profile (Frame Rate)",
+              style = MaterialTheme.typography.bodyMedium,
+              color = TextPrimary,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              CameraPowerProfile.entries.forEach { profile ->
+                FilterChip(
+                  selected = preferences.cameraPowerProfile == profile,
+                  onClick = { onCameraPowerProfileSelected(profile) },
+                  label = { Text(profile.label, style = MaterialTheme.typography.labelSmall) },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = EmeraldDim,
+                    selectedLabelColor = EmeraldLaser,
+                    containerColor = CharcoalSurface,
+                    labelColor = TextSecondary,
+                  ),
+                )
+              }
+            }
+
             HorizontalDivider(color = SlateBorder)
 
             Text(
@@ -459,33 +486,59 @@ fun SettingsBottomSheet(
 
             HorizontalDivider(color = SlateBorder)
 
+            Text(
+              text = "Duplicate Gate (Continuous Mode)",
+              style = MaterialTheme.typography.bodyMedium,
+              color = TextPrimary,
+            )
             Row(
               modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-              Text(
-                text = "Duplicate Scan Cooldown",
-                style = MaterialTheme.typography.bodyMedium,
-                color = TextPrimary,
-              )
-              Text(
-                text = "${preferences.duplicateCooldownMs} ms",
-                style = MonoCodeStyle.copy(fontSize = 12.sp),
-                color = CyanInfo,
+              DuplicateGateMode.entries.forEach { gate ->
+                FilterChip(
+                  selected = preferences.duplicateGateMode == gate,
+                  onClick = { onDuplicateGateModeSelected(gate) },
+                  label = { Text(gate.label, style = MaterialTheme.typography.labelSmall) },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = EmeraldDim,
+                    selectedLabelColor = EmeraldLaser,
+                    containerColor = CharcoalSurface,
+                    labelColor = TextSecondary,
+                  ),
+                )
+              }
+            }
+
+            if (preferences.duplicateGateMode == DuplicateGateMode.TIMED_COOLDOWN) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Reread Cooldown",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = TextPrimary,
+                )
+                Text(
+                  text = "${preferences.duplicateCooldownMs} ms",
+                  style = MonoCodeStyle.copy(fontSize = 12.sp),
+                  color = CyanInfo,
+                )
+              }
+              Slider(
+                value = preferences.duplicateCooldownMs.toFloat(),
+                onValueChange = { onCooldownChanged(((it / 100f).toInt() * 100L).coerceIn(400L, 4000L)) },
+                valueRange = 400f..4000f,
+                steps = 35,
+                colors = SliderDefaults.colors(
+                  thumbColor = EmeraldLaser,
+                  activeTrackColor = EmeraldLaser,
+                  inactiveTrackColor = SlateBorder,
+                ),
               )
             }
-            Slider(
-              value = preferences.duplicateCooldownMs.toFloat(),
-              onValueChange = { onCooldownChanged(((it / 100f).toInt() * 100L).coerceIn(400L, 3000L)) },
-              valueRange = 400f..3000f,
-              steps = 25,
-              colors = SliderDefaults.colors(
-                thumbColor = EmeraldLaser,
-                activeTrackColor = EmeraldLaser,
-                inactiveTrackColor = SlateBorder,
-              ),
-            )
 
             HorizontalDivider(color = SlateBorder)
 

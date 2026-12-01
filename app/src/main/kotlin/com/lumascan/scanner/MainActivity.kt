@@ -1,6 +1,7 @@
 package com.lumascan.scanner
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -44,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lumascan.scanner.contract.LumaScanContract
 import com.lumascan.scanner.model.BarcodeFormatMode
 import com.lumascan.scanner.model.EvMode
 import com.lumascan.scanner.ui.ScannerViewModel
@@ -55,6 +57,7 @@ import com.lumascan.scanner.ui.components.ReticleOverlay
 import com.lumascan.scanner.ui.components.TopScannerHud
 import com.lumascan.scanner.ui.screens.CameraPermissionScreen
 import com.lumascan.scanner.ui.screens.HistoryBottomSheet
+import com.lumascan.scanner.ui.screens.ItemMappingBottomSheet
 import com.lumascan.scanner.ui.screens.SettingsBottomSheet
 import com.lumascan.scanner.ui.theme.LumaScanTheme
 import kotlinx.coroutines.launch
@@ -68,6 +71,9 @@ class MainActivity : ComponentActivity() {
     val splashScreen = installSplashScreen()
     super.onCreate(savedInstanceState)
 
+    val isExternalScanRequest = intent?.action == LumaScanContract.ACTION_SCAN
+    viewModel.setExternalCallerMode(isExternalScanRequest)
+
     splashScreen.setKeepOnScreenCondition { !viewModel.isInitialReady.value }
 
     enableEdgeToEdge(
@@ -80,6 +86,7 @@ class MainActivity : ComponentActivity() {
         LumaScanRoot(
           activity = this,
           viewModel = viewModel,
+          isExternalScanRequest = isExternalScanRequest,
           onVolumeTriggerEligibilityChanged = { eligible -> volumeTriggerEligible = eligible },
         )
       }
@@ -99,10 +106,16 @@ class MainActivity : ComponentActivity() {
   }
 }
 
+private data class MappingEditTarget(
+  val code: String,
+  val format: String,
+)
+
 @Composable
 private fun LumaScanRoot(
   activity: ComponentActivity,
   viewModel: ScannerViewModel,
+  isExternalScanRequest: Boolean,
   onVolumeTriggerEligibilityChanged: (Boolean) -> Unit,
 ) {
   val context = LocalContext.current
@@ -141,6 +154,27 @@ private fun LumaScanRoot(
     }
   }
 
+  // Fallback SAF document saver for Android 8.0–9 (API 26–28)
+  var pendingSaveContent by remember { mutableStateOf<String?>(null) }
+  val createCsvLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("text/csv"),
+  ) { uri ->
+    val content = pendingSaveContent
+    pendingSaveContent = null
+    if (uri != null && content != null) {
+      writeTextToUri(context, uri, content)
+    }
+  }
+  val createJsonLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/json"),
+  ) { uri ->
+    val content = pendingSaveContent
+    pendingSaveContent = null
+    if (uri != null && content != null) {
+      writeTextToUri(context, uri, content)
+    }
+  }
+
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
@@ -160,6 +194,29 @@ private fun LumaScanRoot(
   LaunchedEffect(Unit) {
     viewModel.uiMessages.collect { message ->
       Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  val mappedItems by viewModel.mappedItems.collectAsStateWithLifecycle()
+
+  // Complete external Intent contract cleanly when invoked by another inventory app
+  LaunchedEffect(isExternalScanRequest) {
+    if (isExternalScanRequest) {
+      viewModel.externalResultScan.collect { record ->
+        val mapped = mappedItems[record.code]
+        val resultIntent = Intent().apply {
+          putExtra(LumaScanContract.EXTRA_BARCODE_CODE, record.code)
+          putExtra(LumaScanContract.EXTRA_BARCODE_FORMAT, record.format)
+          putExtra(LumaScanContract.EXTRA_DECODE_LATENCY_MS, record.decodeLatencyMs)
+          putExtra(LumaScanContract.EXTRA_TIMESTAMP_MS, record.timestampMs)
+          if (mapped != null) {
+            putExtra(LumaScanContract.EXTRA_ITEM_NAME, mapped.name)
+            putExtra(LumaScanContract.EXTRA_ITEM_CATEGORY, mapped.categoryOrSku)
+          }
+        }
+        activity.setResult(Activity.RESULT_OK, resultIntent)
+        activity.finish()
+      }
     }
   }
 
@@ -192,6 +249,7 @@ private fun LumaScanRoot(
   val isPairingQrMode by viewModel.isPairingQrMode.collectAsStateWithLifecycle()
   val focusRing by viewModel.focusRing.collectAsStateWithLifecycle()
   val focusTriggerNonce by viewModel.focusTriggerNonce.collectAsStateWithLifecycle()
+  val resetItemNonce by viewModel.resetItemNonce.collectAsStateWithLifecycle()
   val isTorchActive by viewModel.isTorchCurrentlyActive.collectAsStateWithLifecycle()
   val historyRecords by viewModel.historyRecords.collectAsStateWithLifecycle()
   val aggregatedHistory by viewModel.aggregatedHistory.collectAsStateWithLifecycle()
@@ -199,8 +257,9 @@ private fun LumaScanRoot(
 
   var showHistorySheet by remember { mutableStateOf(false) }
   var showSettingsSheet by remember { mutableStateOf(false) }
+  var mappingTarget by remember { mutableStateOf<MappingEditTarget?>(null) }
 
-  val anySheetOpen = showHistorySheet || showSettingsSheet
+  val anySheetOpen = showHistorySheet || showSettingsSheet || mappingTarget != null
   LaunchedEffect(anySheetOpen) {
     viewModel.setSheetOpen(anySheetOpen)
   }
@@ -211,7 +270,28 @@ private fun LumaScanRoot(
 
   val activeEvSteps = viewModel.effectiveEvSteps()
   val activeFormatMode = if (isPairingQrMode) BarcodeFormatMode.ONE_D_AND_2D else preferences.barcodeFormatMode
-  val isAnalysisPaused = isHoldLocked || isIdlePaused || anySheetOpen
+  val isAnalysisPaused = isHoldLocked || anySheetOpen
+
+  fun handleDirectDownload(isCsv: Boolean, grouped: Boolean) {
+    coroutineScope.launch {
+      val downloaded = viewModel.saveToPublicDownloads(isCsv = isCsv, grouped = grouped)
+      if (downloaded == null) {
+        Toast.makeText(context, "No scans to export yet", Toast.LENGTH_SHORT).show()
+      } else if (downloaded.uri != null) {
+        Toast.makeText(context, "Saved to ${downloaded.displayLocation}", Toast.LENGTH_LONG).show()
+      } else {
+        val pair = viewModel.buildExportPayload(isCsv = isCsv, grouped = grouped)
+        if (pair != null) {
+          pendingSaveContent = pair.second
+          if (isCsv) {
+            createCsvLauncher.launch(pair.first)
+          } else {
+            createJsonLauncher.launch(pair.first)
+          }
+        }
+      }
+    }
+  }
 
   Box(modifier = Modifier.fillMaxSize()) {
     CameraScannerViewport(
@@ -220,6 +300,7 @@ private fun LumaScanRoot(
       defaultLaunchZoom = preferences.defaultZoomRatio,
       autoZoomEnabled = preferences.autoZoomEnabled,
       manualZoomNonce = manualZoomNonce,
+      cameraPowerProfile = preferences.cameraPowerProfile,
       flashMode = preferences.flashMode,
       contrastMode = preferences.contrastMode,
       monochromePreviewInHighContrast = preferences.monochromePreviewInHighContrast,
@@ -227,18 +308,23 @@ private fun LumaScanRoot(
       manualEvSteps = preferences.manualEvSteps,
       capabilities = capabilities,
       barcodeFormatMode = activeFormatMode,
+      isHoldLocked = isHoldLocked,
       isAnalysisPaused = isAnalysisPaused,
+      isCameraUnbound = isIdlePaused,
       focusTriggerNonce = focusTriggerNonce,
+      resetItemNonce = resetItemNonce,
       flashPulseNonce = flashPulseNonce,
       desiredEvIndex = activeEvSteps,
       onManualZoomChanged = viewModel::onManualZoomSelected,
       onAutoZoomRequested = viewModel::onAutoZoomRequested,
       onCapabilitiesResolved = viewModel::updateCameraCapabilities,
       onBarcodeDetected = viewModel::onBarcodeDetected,
+      onFrameBarcodesObserved = viewModel::onFrameBarcodesObserved,
       onTelemetryUpdated = viewModel::updateTelemetry,
       onTorchActiveChanged = viewModel::updateTorchActive,
       onAdaptiveEvChanged = viewModel::updateAdaptiveEvSteps,
       onTapFocus = { offset -> viewModel.triggerFocusRing(offset.x, offset.y) },
+      onTapWhileHold = viewModel::resumeFromHold,
     )
 
     ReticleOverlay(
@@ -277,9 +363,11 @@ private fun LumaScanRoot(
     ) {
       FloatingScanResultCard(
         scanRecord = latestScan,
+        mappedItem = latestScan?.let { mappedItems[it.code] },
         isHoldLocked = isHoldLocked,
         onCopy = { record -> copyToClipboard(context, record.code) },
         onShare = { record -> shareText(context, record.code, record.format) },
+        onEditMapping = { record -> mappingTarget = MappingEditTarget(record.code, record.format) },
         onResumeHold = viewModel::resumeFromHold,
         onDismiss = viewModel::dismissLatestScanPill,
       )
@@ -311,22 +399,19 @@ private fun LumaScanRoot(
     HistoryBottomSheet(
       records = historyRecords,
       aggregatedItems = aggregatedHistory,
+      mappedItems = mappedItems,
+      developerModeEnabled = preferences.developerModeEnabled,
       onDismiss = { showHistorySheet = false },
       onCopyCode = { code -> copyToClipboard(context, code) },
       onShareCode = { code, format -> shareText(context, code, format) },
-      onExportCsv = { grouped ->
+      onEditMapping = { code, format -> mappingTarget = MappingEditTarget(code, format) },
+      onDownloadCsv = { grouped -> handleDirectDownload(isCsv = true, grouped = grouped) },
+      onDownloadJson = { grouped -> handleDirectDownload(isCsv = false, grouped = grouped) },
+      onShareCsv = { grouped ->
         coroutineScope.launch {
           val uri = viewModel.exportCsvUri(grouped)
           if (uri != null) {
-            shareFileUri(context, uri, "text/csv", "Export LumaScan CSV")
-          }
-        }
-      },
-      onExportJson = { grouped ->
-        coroutineScope.launch {
-          val uri = viewModel.exportJsonUri(grouped)
-          if (uri != null) {
-            shareFileUri(context, uri, "application/json", "Export LumaScan JSON")
+            shareFileUri(context, uri, "text/csv", "Share LumaScan CSV")
           }
         }
       },
@@ -357,6 +442,7 @@ private fun LumaScanRoot(
         viewModel.startPairingQrScan()
       },
       onDeveloperModeChanged = viewModel::setDeveloperModeEnabled,
+      onCameraPowerProfileSelected = viewModel::setCameraPowerProfile,
       onAutoZoomEnabledChanged = viewModel::setAutoZoomEnabled,
       onDefaultZoomSelected = { zoom ->
         viewModel.setDefaultLaunchZoom(zoom)
@@ -366,10 +452,42 @@ private fun LumaScanRoot(
       onToggleMonoPreview = viewModel::toggleMonochromePreviewInHighContrast,
       onEvModeSelected = viewModel::setEvMode,
       onBarcodeFormatModeSelected = viewModel::setBarcodeFormatMode,
+      onDuplicateGateModeSelected = viewModel::setDuplicateGateMode,
       onCooldownChanged = viewModel::setDuplicateCooldownMs,
       onScannerFlashSensationChanged = viewModel::setScannerFlashSensationEnabled,
       onTelemetryOverlayChanged = viewModel::setShowTelemetryOverlay,
     )
+  }
+
+  val activeMapping = mappingTarget
+  if (activeMapping != null) {
+    ItemMappingBottomSheet(
+      barcode = activeMapping.code,
+      format = activeMapping.format,
+      existingMapping = mappedItems[activeMapping.code],
+      onDismiss = { mappingTarget = null },
+      onSave = { name, categoryOrSku, unitOrPrice, notes ->
+        viewModel.saveMappedItem(
+          code = activeMapping.code,
+          name = name,
+          categoryOrSku = categoryOrSku,
+          unitOrPrice = unitOrPrice,
+          notes = notes,
+        )
+      },
+      onDelete = { viewModel.deleteMappedItem(activeMapping.code) },
+    )
+  }
+}
+
+private fun writeTextToUri(context: Context, uri: Uri, content: String) {
+  runCatching {
+    context.contentResolver.openOutputStream(uri)?.use { stream ->
+      stream.write(content.toByteArray(Charsets.UTF_8))
+    }
+    Toast.makeText(context, "Saved export file", Toast.LENGTH_SHORT).show()
+  }.onFailure {
+    Toast.makeText(context, "Failed to save export file", Toast.LENGTH_SHORT).show()
   }
 }
 
