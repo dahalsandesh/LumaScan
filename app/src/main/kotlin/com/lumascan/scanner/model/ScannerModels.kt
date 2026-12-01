@@ -9,7 +9,7 @@ enum class BarcodeFormatMode(val label: String, val shortLabel: String) {
 }
 
 enum class ContrastMode(val label: String, val shortLabel: String) {
-  AUTO(label = "Auto Adaptive", shortLabel = "AUTO"),
+  AUTO(label = "Auto Rescue", shortLabel = "AUTO"),
   FORCE_HIGH(label = "High Contrast", shortLabel = "HI-CON"),
   OFF(label = "Raw Y-Plane", shortLabel = "RAW"),
 }
@@ -20,8 +20,18 @@ enum class EvMode(val label: String) {
 }
 
 enum class ScanCaptureMode(val label: String, val shortLabel: String) {
+  SINGLE_HOLD(label = "Hold (Recommended)", shortLabel = "HOLD"),
   CONTINUOUS(label = "Continuous", shortLabel = "CONT"),
-  SINGLE_HOLD(label = "Single Hold", shortLabel = "HOLD"),
+}
+
+enum class DuplicateGateMode(val label: String, val shortLabel: String) {
+  SCENE_CLEAR(label = "Leave View Gate", shortLabel = "CLEAR"),
+  TIMED_COOLDOWN(label = "Timed Cooldown", shortLabel = "TIMER"),
+}
+
+enum class CameraPowerProfile(val label: String, val idleIntervalMs: Long, val burstIntervalMs: Long) {
+  BATTERY_SAVER(label = "Battery Saver (~9–18 FPS)", idleIntervalMs = 115L, burstIntervalMs = 55L),
+  HIGH_SPEED(label = "High Speed (~14–26 FPS)", idleIntervalMs = 70L, burstIntervalMs = 38L),
 }
 
 enum class FlashMode(val label: String) {
@@ -40,11 +50,24 @@ data class ScanRecord(
 )
 
 @Serializable
+data class MappedItem(
+  val code: String,
+  val name: String,
+  val categoryOrSku: String = "",
+  val unitOrPrice: String = "",
+  val notes: String = "",
+  val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class WebhookPayload(
   val code: String,
   val format: String,
   val timestamp: Long,
   val latencyMs: Long,
+  val itemName: String = "",
+  val categoryOrSku: String = "",
+  val unitOrPrice: String = "",
 )
 
 data class AggregatedScanItem(
@@ -61,6 +84,10 @@ data class ExportedBatchItem(
   val code: String,
   val format: String,
   val quantity: Int,
+  val itemName: String = "",
+  val categoryOrSku: String = "",
+  val unitOrPrice: String = "",
+  val notes: String = "",
   val latestTimestampMs: Long,
   val lastDecodeLatencyMs: Long,
 )
@@ -69,7 +96,9 @@ data class ScannerPreferences(
   val developerModeEnabled: Boolean = false,
   val defaultZoomRatio: Float = 1.5f,
   val autoZoomEnabled: Boolean = true,
-  val duplicateCooldownMs: Long = 1200L,
+  val duplicateGateMode: DuplicateGateMode = DuplicateGateMode.SCENE_CLEAR,
+  val duplicateCooldownMs: Long = 1800L,
+  val cameraPowerProfile: CameraPowerProfile = CameraPowerProfile.BATTERY_SAVER,
   val flashMode: FlashMode = FlashMode.AUTO,
   val contrastMode: ContrastMode = ContrastMode.AUTO,
   val highContrastMode: Boolean = false,
@@ -82,10 +111,10 @@ data class ScannerPreferences(
   val vibrateEnabled: Boolean = true,
   val scannerFlashSensationEnabled: Boolean = false,
   val barcodeFormatMode: BarcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY,
-  val scanCaptureMode: ScanCaptureMode = ScanCaptureMode.CONTINUOUS,
+  val scanCaptureMode: ScanCaptureMode = ScanCaptureMode.SINGLE_HOLD,
   val webhookEnabled: Boolean = false,
   val webhookUrl: String = "",
-  val idleTimeoutSeconds: Int = 60,
+  val idleTimeoutSeconds: Int = 45,
   val alwaysOnMode: Boolean = false,
   val volumeButtonTrigger: Boolean = true,
   val showTelemetryOverlay: Boolean = false,

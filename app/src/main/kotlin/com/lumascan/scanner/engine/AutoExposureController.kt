@@ -3,9 +3,9 @@ package com.lumascan.scanner.engine
 import com.lumascan.scanner.model.EvMode
 
 /**
- * Adaptive Exposure Compensation controller that prevents white/glossy retail wrappers
- * from blowing out under LED torch or bright store spotlights, and gently lifts EV
- * in dim scenes when torch is disabled.
+ * Non-sticky Adaptive Exposure Compensation controller: curbs highlight clipping under
+ * glossy packaging / LED torch and resets smoothly back toward baseline when transitioning
+ * between items.
  */
 class AutoExposureController(
   private val adjustCooldownMs: Long = 900L,
@@ -49,10 +49,10 @@ class AutoExposureController(
         meanLuminance > 188.0
 
     val tooDimWithoutTorch =
-      !isTorchActive && meanLuminance < 46.0 && clippedHighlightRatio < 0.03
+      !isTorchActive && meanLuminance < 44.0 && clippedHighlightRatio < 0.03
 
     val healthyBalance =
-      meanLuminance in 68.0..140.0 && clippedHighlightRatio < 0.06
+      meanLuminance in 60.0..152.0 && clippedHighlightRatio < 0.07
 
     when {
       glareOrOverexposed && nextEv > safeMin -> {
@@ -79,6 +79,16 @@ class AutoExposureController(
 
     currentEvSteps = nextEv
     return currentEvSteps
+  }
+
+  fun resetToBaseline(isTorchActive: Boolean, minEv: Int, maxEv: Int) {
+    if (minEv >= maxEv) {
+      currentEvSteps = 0
+    } else {
+      val baseline = if (isTorchActive) -1 else 0
+      currentEvSteps = baseline.coerceIn(minEv, maxEv)
+    }
+    lastAdjustMs = -1L
   }
 
   fun reset() {

@@ -124,6 +124,34 @@ class YPlaneProcessorTest {
     )
     assertFalse("AUTO should skip stretching already crisp high-DR frame", crispResult.contrastApplied)
 
+    // Indoor matte label (Y=70 vs Y=148 -> DR=78, mean=109): normal pass stays raw, rescue pass stretches
+    val matteBars = ByteBuffer.allocate(width * height)
+    for (r in 0 until height) {
+      for (c in 0 until width) {
+        val valByte = if ((c / 4) % 2 == 0) 70 else 148
+        matteBars.put(r * width + c, valByte.toByte())
+      }
+    }
+    val normalMatte = processor.processYPlane(
+      yBuffer = matteBars,
+      rowStride = width,
+      pixelStride = 1,
+      crop = crop,
+      contrastMode = ContrastMode.AUTO,
+      rescueContrastActive = false,
+    )
+    assertFalse("Normal pass must preserve raw luminance for crisp ML Kit decode", normalMatte.contrastApplied)
+
+    val rescueMatte = processor.processYPlane(
+      yBuffer = matteBars,
+      rowStride = width,
+      pixelStride = 1,
+      crop = crop,
+      contrastMode = ContrastMode.AUTO,
+      rescueContrastActive = true,
+    )
+    assertTrue("Rescue pass should enhance stubborn matte label", rescueMatte.contrastApplied)
+
     // Flat blank frame should NOT be stretched into noise
     val flatBuffer = ByteBuffer.allocate(width * height)
     for (i in 0 until width * height) {

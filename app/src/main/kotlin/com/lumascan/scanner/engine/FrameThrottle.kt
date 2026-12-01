@@ -1,17 +1,22 @@
 package com.lumascan.scanner.engine
 
 /**
- * Adaptive frame throttle balancing ultra-low idle power (~8 FPS when no barcode bars
- * are visible) with instant high-speed burst lock-on (~20 FPS for 1.5s) as soon as
- * barcode edge energy is detected in the reticle.
+ * Adaptive frame throttle configurable by [CameraPowerProfile]: stays ultra-light
+ * when no barcode edges are present and accelerates cleanly into a burst lock-on
+ * window as soon as barcode bars enter the center reticle.
  */
 class FrameThrottle(
-  private val idleIntervalMs: Long = 125L,
-  private val burstIntervalMs: Long = 48L,
-  private val burstDurationMs: Long = 1500L,
+  private var idleIntervalMs: Long = 115L,
+  private var burstIntervalMs: Long = 55L,
+  private val burstDurationMs: Long = 1400L,
 ) {
   private var lastAcceptedMs: Long = -1L
   private var burstUntilMs: Long = -1L
+
+  fun updateIntervals(idleMs: Long, burstMs: Long) {
+    idleIntervalMs = idleMs.coerceAtLeast(30L)
+    burstIntervalMs = burstMs.coerceAtLeast(25L)
+  }
 
   fun isBurstActive(nowMs: Long): Boolean = burstUntilMs > nowMs
 

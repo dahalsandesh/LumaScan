@@ -3,26 +3,30 @@ package com.lumascan.scanner.engine
 import kotlin.math.abs
 
 /**
- * Smart Auto-Zoom controller: detects persistent high-frequency barcode edges that fail
- * to decode (indicating a distant or tiny label) and steps zoom in smoothly, while
- * resetting back toward launch zoom after an empty scene and respecting manual zoom gestures.
+ * Non-sticky Smart Auto-Zoom controller: steps zoom smoothly ONLY when persistent dense
+ * barcode bars fail to decode across [minStruggleFrames], and automatically returns zoom
+ * back to [defaultLaunchZoom] right after a scan completes or when the reticle clears so
+ * zoom never stays trapped at high magnification on the next item.
  */
 class AutoZoomController(
-  private val minStruggleFrames: Int = 3,
-  private val stepCooldownMs: Long = 950L,
+  private val minStruggleFrames: Int = 4,
+  private val stepCooldownMs: Long = 1000L,
   private val manualHoldMs: Long = 8000L,
-  private val idleResetMs: Long = 4500L,
-  private val maxAutoZoomCap: Float = 3.0f,
+  private val postDecodeResetMs: Long = 950L,
+  private val idleResetMs: Long = 1100L,
+  private val maxAutoZoomCap: Float = 2.8f,
 ) {
   private var consecutiveStruggleFrames: Int = 0
   private var lastStepMs: Long = -1L
   private var lastManualZoomMs: Long = -10_000L
   private var lastBarcodeEnergyMs: Long = 0L
   private var lastActivityMs: Long = 0L
+  private var pendingPostDecodeResetAtMs: Long = -1L
 
   fun onManualZoom(nowMs: Long) {
     lastManualZoomMs = nowMs
     consecutiveStruggleFrames = 0
+    pendingPostDecodeResetAtMs = -1L
   }
 
   fun evaluate(
@@ -37,24 +41,45 @@ class AutoZoomController(
   ): Float? {
     if (!enabled) {
       consecutiveStruggleFrames = 0
+      pendingPostDecodeResetAtMs = -1L
       return null
     }
+
+    val safeCap = minOf(maxDeviceZoom, maxAutoZoomCap).coerceAtLeast(minDeviceZoom)
+    val safeDefault = defaultLaunchZoom.coerceIn(minDeviceZoom, safeCap)
 
     if (decodedSuccessfully) {
       consecutiveStruggleFrames = 0
       lastActivityMs = nowMs
       lastBarcodeEnergyMs = nowMs
+      val manualRecent = lastManualZoomMs >= 0L && (nowMs - lastManualZoomMs) < manualHoldMs
+      if (!manualRecent && currentZoom > safeDefault + 0.12f) {
+        pendingPostDecodeResetAtMs = nowMs
+      }
       return null
     }
 
     // Respect user pinch/preset changes for manualHoldMs
     if (lastManualZoomMs >= 0L && (nowMs - lastManualZoomMs) < manualHoldMs) {
       consecutiveStruggleFrames = 0
+      pendingPostDecodeResetAtMs = -1L
       return null
     }
 
-    val safeCap = minOf(maxDeviceZoom, maxAutoZoomCap).coerceAtLeast(minDeviceZoom)
-    val safeDefault = defaultLaunchZoom.coerceIn(minDeviceZoom, safeCap)
+    // Reset back to crisp baseline zoom after scan finishes in Continuous mode
+    if (pendingPostDecodeResetAtMs >= 0L && currentZoom > safeDefault + 0.12f) {
+      val sinceDecode = nowMs - pendingPostDecodeResetAtMs
+      val clearedEarly = edgeEnergy < EMPTY_EDGE_THRESHOLD && sinceDecode >= 250L
+      if (sinceDecode >= postDecodeResetMs || clearedEarly) {
+        pendingPostDecodeResetAtMs = -1L
+        consecutiveStruggleFrames = 0
+        lastStepMs = nowMs
+        return safeDefault
+      }
+      return null
+    } else {
+      pendingPostDecodeResetAtMs = -1L
+    }
 
     if (edgeEnergy >= STRUGGLE_EDGE_THRESHOLD) {
       consecutiveStruggleFrames++
@@ -77,7 +102,7 @@ class AutoZoomController(
 
     consecutiveStruggleFrames = 0
     if (edgeEnergy < EMPTY_EDGE_THRESHOLD &&
-      currentZoom > safeDefault + 0.15f &&
+      currentZoom > safeDefault + 0.12f &&
       (nowMs - lastBarcodeEnergyMs) >= idleResetMs &&
       (nowMs - lastActivityMs) >= idleResetMs
     ) {
@@ -93,10 +118,11 @@ class AutoZoomController(
     lastStepMs = -1L
     lastBarcodeEnergyMs = 0L
     lastActivityMs = 0L
+    pendingPostDecodeResetAtMs = -1L
   }
 
   companion object {
-    private const val STRUGGLE_EDGE_THRESHOLD = 16
-    private const val EMPTY_EDGE_THRESHOLD = 6
+    private const val STRUGGLE_EDGE_THRESHOLD = 18
+    private const val EMPTY_EDGE_THRESHOLD = 8
   }
 }

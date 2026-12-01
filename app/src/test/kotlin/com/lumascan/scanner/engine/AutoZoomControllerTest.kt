@@ -12,14 +12,14 @@ class AutoZoomControllerTest {
   fun `zooms in when dense barcode edges fail to decode over consecutive frames`() {
     val controller = AutoZoomController(
       minStruggleFrames = 4,
-      stepCooldownMs = 1100L,
+      stepCooldownMs = 1000L,
       manualHoldMs = 8000L,
-      idleResetMs = 4500L,
-      maxAutoZoomCap = 3.0f,
+      postDecodeResetMs = 950L,
+      idleResetMs = 1100L,
+      maxAutoZoomCap = 2.8f,
     )
 
     var t = 1000L
-    // First 3 frames do not jump immediately (avoids jitter)
     repeat(3) {
       assertNull(
         controller.evaluate(
@@ -36,7 +36,6 @@ class AutoZoomControllerTest {
       t += 120L
     }
 
-    // 4th consecutive struggle frame triggers smooth auto zoom step up
     val nextZoom = controller.evaluate(
       enabled = true,
       currentZoom = 1.5f,
@@ -52,16 +51,68 @@ class AutoZoomControllerTest {
   }
 
   @Test
+  fun `resets zoom back to baseline shortly after decoding while zoomed`() {
+    val controller = AutoZoomController(
+      minStruggleFrames = 4,
+      stepCooldownMs = 1000L,
+      manualHoldMs = 8000L,
+      postDecodeResetMs = 950L,
+      idleResetMs = 1100L,
+    )
+
+    // Barcode decoded while zoomed at 2.4x
+    assertNull(
+      controller.evaluate(
+        enabled = true,
+        currentZoom = 2.4f,
+        minDeviceZoom = 1.0f,
+        maxDeviceZoom = 4.0f,
+        defaultLaunchZoom = 1.5f,
+        edgeEnergy = 22,
+        decodedSuccessfully = true,
+        nowMs = 5000L,
+      ),
+    )
+
+    // Within 200ms holds momentarily
+    assertNull(
+      controller.evaluate(
+        enabled = true,
+        currentZoom = 2.4f,
+        minDeviceZoom = 1.0f,
+        maxDeviceZoom = 4.0f,
+        defaultLaunchZoom = 1.5f,
+        edgeEnergy = 22,
+        decodedSuccessfully = false,
+        nowMs = 5200L,
+      ),
+    )
+
+    // Once postDecodeResetMs elapses, resets cleanly back to 1.5x for the next product
+    val resetZoom = controller.evaluate(
+      enabled = true,
+      currentZoom = 2.4f,
+      minDeviceZoom = 1.0f,
+      maxDeviceZoom = 4.0f,
+      defaultLaunchZoom = 1.5f,
+      edgeEnergy = 20,
+      decodedSuccessfully = false,
+      nowMs = 6000L,
+    )
+    assertEquals(1.5f, resetZoom!!, 0.01f)
+  }
+
+  @Test
   fun `respects manual zoom hold window and resets after empty idle period`() {
     val controller = AutoZoomController(
       minStruggleFrames = 3,
       stepCooldownMs = 1000L,
       manualHoldMs = 8000L,
-      idleResetMs = 4500L,
+      postDecodeResetMs = 950L,
+      idleResetMs = 1100L,
     )
 
     controller.onManualZoom(nowMs = 1000L)
-    // Even with persistent edges at 3000ms (< 8000ms hold), auto-zoom must NOT override user
     repeat(5) { idx ->
       assertNull(
         controller.evaluate(
@@ -77,7 +128,6 @@ class AutoZoomControllerTest {
       )
     }
 
-    // After manual hold AND idleResetMs expire on flat empty scene -> resets to launch zoom 1.5x
     val resetZoom = controller.evaluate(
       enabled = true,
       currentZoom = 2.4f,
@@ -86,7 +136,7 @@ class AutoZoomControllerTest {
       defaultLaunchZoom = 1.5f,
       edgeEnergy = 2,
       decodedSuccessfully = false,
-      nowMs = 15_000L,
+      nowMs = 12_000L,
     )
     assertEquals(1.5f, resetZoom!!, 0.01f)
   }

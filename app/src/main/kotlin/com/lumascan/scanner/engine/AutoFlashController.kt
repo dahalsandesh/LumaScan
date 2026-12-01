@@ -3,15 +3,14 @@ package com.lumascan.scanner.engine
 import com.lumascan.scanner.model.FlashMode
 
 /**
- * Hysteresis-stabilized auto-flash controller that samples ROI Y-plane luminance roughly
- * every [sampleIntervalMs] and prevents LED torch flicker when reflected light rises after
- * the torch turns on.
+ * Hysteresis-stabilized auto-flash controller tuned conservatively so normal store/room
+ * lighting relies on fast Y-plane decoding and reserves LED torch power for genuinely dark areas.
  */
 class AutoFlashController(
-  private val darkThreshold: Double = 55.0,
-  private val brightThreshold: Double = 148.0,
+  private val darkThreshold: Double = 42.0,
+  private val brightThreshold: Double = 138.0,
   private val sampleIntervalMs: Long = 500L,
-  private val switchCooldownMs: Long = 1800L,
+  private val switchCooldownMs: Long = 2200L,
   private val emaAlpha: Double = 0.35,
 ) {
   var smoothedLuminance: Double = 128.0

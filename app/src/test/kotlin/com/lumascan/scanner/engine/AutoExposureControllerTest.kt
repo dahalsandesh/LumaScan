@@ -78,5 +78,8 @@ class AutoExposureControllerTest {
       nowMs = 1200L,
     )
     assertEquals(-3, manual)
+
+    controller.resetToBaseline(isTorchActive = false, minEv = -4, maxEv = 4)
+    assertEquals(0, controller.currentEvSteps)
   }
 }

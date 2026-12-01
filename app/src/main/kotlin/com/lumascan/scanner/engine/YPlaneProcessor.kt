@@ -20,8 +20,8 @@ data class NormalizedRect(
     // Middle ~38% horizontal strip for ultra-fast retail 1D barcode scanning
     val ONE_D_FAST_ROI = NormalizedRect(left = 0.06f, top = 0.31f, right = 0.94f, bottom = 0.69f)
 
-    // Centered square-ish window for mixed 1D + 2D QR/DataMatrix scanning
-    val ONE_D_2D_ROI = NormalizedRect(left = 0.14f, top = 0.25f, right = 0.86f, bottom = 0.75f)
+    // Wide centered box for 1D-Priority & 1D+2D (prevents clipping tall/tilted 1D bars)
+    val ONE_D_2D_ROI = NormalizedRect(left = 0.10f, top = 0.24f, right = 0.90f, bottom = 0.76f)
   }
 }
 
@@ -48,9 +48,9 @@ data class ProcessedFrame(
 )
 
 /**
- * Extracts and crops raw Y (luminance) planes into grayscale NV21 buffers with automatic
- * low-contrast / dim-light detection (e.g. blue-on-black or faded thermal labels) and
- * zero per-frame heap allocations in steady state.
+ * Extracts and crops raw Y (luminance) planes into grayscale NV21 buffers with v0.1.0-speed
+ * unaltered raw luminance on crisp scenes, escalating cleanly to percentile contrast rescue
+ * only for dim/faded/blue-on-black barcodes. Zero per-frame heap allocations in steady state.
  */
 class YPlaneProcessor {
   private var nv21Buffer = ByteArray(0)
@@ -114,6 +114,7 @@ class YPlaneProcessor {
     pixelStride: Int,
     crop: SensorCropRect,
     contrastMode: ContrastMode = ContrastMode.AUTO,
+    rescueContrastActive: Boolean = false,
   ): ProcessedFrame {
     val cropW = crop.width
     val cropH = crop.height
@@ -182,7 +183,6 @@ class YPlaneProcessor {
       0.0
     }
 
-    // Compute percentiles (2%, 5%, 95%, 98%) from sampled histogram
     var p02 = 0
     var p05 = 0
     var p95 = 255
@@ -217,16 +217,13 @@ class YPlaneProcessor {
 
     val dynamicRange = (p95 - p05).coerceAtLeast(0)
 
-    // Decide whether and how strongly to contrast-stretch
+    // Keep raw Y-plane fast path untouched on normal frames; rescue only flat dark prints or failing scenes
     val stretchGain = when (contrastMode) {
       ContrastMode.OFF -> 0f
       ContrastMode.FORCE_HIGH -> 1.25f
       ContrastMode.AUTO -> when {
-        // Very low dynamic range (e.g., dark blue-on-black, faded thermal receipt)
-        dynamicRange < 65 -> 1.35f
-        // Dim light or moderately compressed barcode contrast
-        dynamicRange < 115 || meanLuminance < 82.0 -> 1.18f
-        // Already crisp high-contrast black-on-white scene: skip unnecessary stretch
+        dynamicRange < 50 && meanLuminance < 85.0 -> 1.32f
+        rescueContrastActive && (dynamicRange < 88 || meanLuminance < 72.0) -> 1.20f
         else -> 0f
       }
     }
@@ -241,7 +238,6 @@ class YPlaneProcessor {
       )
     }
 
-    // Measure high-frequency bar transitions across center crosshairs AFTER any contrast stretch
     val centerEdgeEnergy = measureCenterEdgeEnergy(cropW, cropH)
 
     return ProcessedFrame(
