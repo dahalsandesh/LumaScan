@@ -12,6 +12,7 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -69,6 +70,8 @@ fun CameraScannerViewport(
   manualEvSteps: Int,
   capabilities: CameraCapabilities,
   barcodeFormatMode: BarcodeFormatMode,
+  allowUnchecked1DFormats: Boolean,
+  bypassConsensus: Boolean,
   isHoldLocked: Boolean,
   isAnalysisPaused: Boolean,
   isCameraUnbound: Boolean,
@@ -84,6 +87,7 @@ fun CameraScannerViewport(
   onTelemetryUpdated: (TelemetryState) -> Unit,
   onTorchActiveChanged: (Boolean) -> Unit,
   onAdaptiveEvChanged: (Int) -> Unit,
+  onScanQualityHint: (String?) -> Unit,
   onTapFocus: (Offset) -> Unit,
   onTapWhileHold: () -> Unit,
 ) {
@@ -96,6 +100,7 @@ fun CameraScannerViewport(
   val currentOnTelemetryUpdated by rememberUpdatedState(onTelemetryUpdated)
   val currentOnTorchActiveChanged by rememberUpdatedState(onTorchActiveChanged)
   val currentOnAdaptiveEvChanged by rememberUpdatedState(onAdaptiveEvChanged)
+  val currentOnScanQualityHint by rememberUpdatedState(onScanQualityHint)
   val currentOnManualZoomChanged by rememberUpdatedState(onManualZoomChanged)
   val currentOnAutoZoomRequested by rememberUpdatedState(onAutoZoomRequested)
   val currentOnCapabilities by rememberUpdatedState(onCapabilitiesResolved)
@@ -156,11 +161,22 @@ fun CameraScannerViewport(
       onAutoZoomRequested = { nextZoom ->
         mainExecutor.execute { currentOnAutoZoomRequested(nextZoom) }
       },
+      onScanQualityHint = { hint ->
+        mainExecutor.execute { currentOnScanQualityHint(hint) }
+      },
     )
   }
 
   LaunchedEffect(barcodeFormatMode) {
     analyzer.formatMode = barcodeFormatMode
+  }
+
+  LaunchedEffect(allowUnchecked1DFormats) {
+    analyzer.allowUnchecked1DFormats = allowUnchecked1DFormats
+  }
+
+  LaunchedEffect(bypassConsensus) {
+    analyzer.bypassConsensus = bypassConsensus
   }
 
   LaunchedEffect(contrastMode) {
@@ -424,7 +440,7 @@ fun CameraScannerViewport(
         PreviewView(ctx).apply {
           implementationMode = PreviewView.ImplementationMode.COMPATIBLE
           scaleType = PreviewView.ScaleType.FILL_CENTER
-          previewViewRef = this
+          post { previewViewRef = this }
 
           val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
           cameraProviderFuture.addListener(
@@ -495,12 +511,26 @@ private fun bindCameraSession(
 
   return runCatching {
     cameraProvider.unbindAll()
-    val camera = cameraProvider.bindToLifecycle(
-      lifecycleOwner,
-      CameraSelector.DEFAULT_BACK_CAMERA,
-      preview,
-      imageAnalysis,
-    )
+    val viewPort = if (previewView.width > 0 && previewView.height > 0) previewView.viewPort else null
+    val camera = if (viewPort != null) {
+      val group = UseCaseGroup.Builder()
+        .setViewPort(viewPort)
+        .addUseCase(preview)
+        .addUseCase(imageAnalysis)
+        .build()
+      cameraProvider.bindToLifecycle(
+        lifecycleOwner,
+        CameraSelector.DEFAULT_BACK_CAMERA,
+        group,
+      )
+    } else {
+      cameraProvider.bindToLifecycle(
+        lifecycleOwner,
+        CameraSelector.DEFAULT_BACK_CAMERA,
+        preview,
+        imageAnalysis,
+      )
+    }
 
     val expState = camera.cameraInfo.exposureState
     val zoomVal = camera.cameraInfo.zoomState.value

@@ -150,6 +150,9 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   private val _isTorchCurrentlyActive = MutableStateFlow(false)
   val isTorchCurrentlyActive: StateFlow<Boolean> = _isTorchCurrentlyActive.asStateFlow()
 
+  private val _scanQualityHint = MutableStateFlow<String?>(null)
+  val scanQualityHint: StateFlow<String?> = _scanQualityHint.asStateFlow()
+
   private val _externalResultScan = MutableSharedFlow<ScanRecord>(extraBufferCapacity = 1)
   val externalResultScan: SharedFlow<ScanRecord> = _externalResultScan.asSharedFlow()
 
@@ -159,6 +162,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   val webhookState: StateFlow<WebhookDeliveryState> = webhookClient.deliveryState
 
   private var autoDismissPillJob: Job? = null
+  private var clearHintJob: Job? = null
   private var lastActivityElapsedMs: Long = SystemClock.elapsedRealtime()
   private var anySheetOpen: Boolean = false
   private var externalCallerMode: Boolean = false
@@ -276,11 +280,21 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
 
     if (_isHoldLocked.value) return
 
+    if (prefs.onlyMappedItems &&
+      mappedItems.value.isNotEmpty() &&
+      !mappedItems.value.containsKey(detected.code)
+    ) {
+      showTransientQualityHint("Unmapped ignored: ${detected.code}")
+      return
+    }
+
     val nowElapsed = SystemClock.elapsedRealtime()
     if (!deduplicator.shouldAccept(detected.code, detected.format, nowElapsed)) {
       return
     }
 
+    clearHintJob?.cancel()
+    _scanQualityHint.value = null
     lastActivityElapsedMs = nowElapsed
     acceptBarcodeInternal(detected, prefs)
   }
@@ -400,6 +414,8 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
     notifyUserActivity()
     _isHoldLocked.value = false
     _latestScan.value = null
+    clearHintJob?.cancel()
+    _scanQualityHint.value = null
     deduplicator.reset()
     resetBaselineOptics()
   }
@@ -409,6 +425,62 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
       resumeFromHold()
     } else {
       _latestScan.value = null
+    }
+  }
+
+  fun updateScanQualityHint(hint: String?) {
+    if (clearHintJob?.isActive == true && hint == null) return
+    _scanQualityHint.value = hint
+  }
+
+  private fun showTransientQualityHint(message: String) {
+    clearHintJob?.cancel()
+    _scanQualityHint.value = message
+    clearHintJob = viewModelScope.launch {
+      delay(1_600L)
+      if (_scanQualityHint.value == message) {
+        _scanQualityHint.value = null
+      }
+    }
+  }
+
+  fun flushHistoryToDisk() {
+    historyRepository.flushAsync()
+  }
+
+  fun incrementLatestScan() {
+    val latest = _latestScan.value ?: return
+    val prefs = preferences.value
+    notifyUserActivity()
+    feedbackManager.triggerScanFeedback(beep = false, vibrate = prefs.vibrateEnabled)
+    val nowWall = System.currentTimeMillis()
+    _scanPulseTimestampMs.value = nowWall
+    viewModelScope.launch {
+      val saved = historyRepository.addScan(
+        code = latest.code,
+        format = latest.format,
+        decodeLatencyMs = 0L,
+        timestampMs = nowWall,
+      )
+      _latestScan.value = saved
+      if (prefs.webhookEnabled) {
+        webhookClient.forwardScan(
+          enabled = true,
+          rawUrl = prefs.webhookUrl,
+          record = saved,
+          mappedItem = mappedItems.value[saved.code],
+        )
+      }
+    }
+  }
+
+  fun importCatalogCsv(csvText: String) {
+    notifyUserActivity()
+    viewModelScope.launch {
+      val count = mappedItemRepository.importFromCsv(csvText)
+      _uiMessages.tryEmit(
+        if (count > 0) "Imported $count mapped catalog items" else "No valid barcode/item rows found in CSV",
+      )
     }
   }
 
@@ -509,12 +581,26 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
           cameraPowerProfile = CameraPowerProfile.BATTERY_SAVER,
           duplicateGateMode = DuplicateGateMode.SCENE_CLEAR,
           barcodeFormatMode = BarcodeFormatMode.AUTO_1D_PRIORITY,
+          allowUnchecked1DFormats = false,
           monochromePreviewInHighContrast = false,
           showTelemetryOverlay = false,
           scannerFlashSensationEnabled = false,
         )
       }
     }
+  }
+
+  fun setOnlyMappedItems(enabled: Boolean) {
+    notifyUserActivity()
+    if (enabled && mappedItems.value.isEmpty()) {
+      _uiMessages.tryEmit("Map or import at least 1 item first so Catalog Mode can filter unknown scans")
+    }
+    updatePrefs { it.copy(onlyMappedItems = enabled) }
+  }
+
+  fun setAllowUnchecked1DFormats(enabled: Boolean) {
+    notifyUserActivity()
+    updatePrefs { it.copy(allowUnchecked1DFormats = enabled) }
   }
 
   fun cycleContrastMode() {
@@ -721,6 +807,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
   }
 
   override fun onCleared() {
+    historyRepository.flushAsync()
     runCatching { galleryScanner.close() }
     feedbackManager.release()
     webhookClient.shutdown()

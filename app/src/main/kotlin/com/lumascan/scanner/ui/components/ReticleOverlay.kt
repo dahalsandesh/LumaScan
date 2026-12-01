@@ -74,16 +74,21 @@ fun ReticleOverlay(
     label = "bracketColor",
   )
 
-  val infiniteTransition = rememberInfiniteTransition(label = "laserSweep")
-  val sweepFraction by infiniteTransition.animateFloat(
-    initialValue = 0.08f,
-    targetValue = 0.92f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(durationMillis = 1550, easing = LinearEasing),
-      repeatMode = RepeatMode.Reverse,
-    ),
-    label = "sweepFraction",
-  )
+  val sweepFraction = if (!isHoldLocked) {
+    val infiniteTransition = rememberInfiniteTransition(label = "laserSweep")
+    val animValue by infiniteTransition.animateFloat(
+      initialValue = 0.08f,
+      targetValue = 0.92f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(durationMillis = 1550, easing = LinearEasing),
+        repeatMode = RepeatMode.Reverse,
+      ),
+      label = "sweepFraction",
+    )
+    animValue
+  } else {
+    0.5f
+  }
 
   val focusRingScale by animateFloatAsState(
     targetValue = if (focusRing != null) 1f else 1.35f,

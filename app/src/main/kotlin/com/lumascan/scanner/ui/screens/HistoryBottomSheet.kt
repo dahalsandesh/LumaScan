@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +84,7 @@ fun HistoryBottomSheet(
   onCopyCode: (String) -> Unit,
   onShareCode: (String, String) -> Unit,
   onEditMapping: (code: String, format: String) -> Unit,
+  onImportCatalogCsv: () -> Unit,
   onDownloadCsv: (grouped: Boolean) -> Unit,
   onDownloadJson: (grouped: Boolean) -> Unit,
   onShareCsv: (grouped: Boolean) -> Unit,
@@ -148,27 +150,45 @@ fun HistoryBottomSheet(
             color = TextPrimary,
           )
           Text(
-            text = "${records.size} scans · ${aggregatedItems.size} unique items",
+            text = "${records.size} scans · ${aggregatedItems.size} unique items · ${mappedItems.size} mapped",
             style = MaterialTheme.typography.bodyMedium,
             color = TextSecondary,
           )
         }
 
-        OutlinedButton(
-          onClick = { confirmClearOpen = true },
-          enabled = records.isNotEmpty(),
-          shape = RoundedCornerShape(10.dp),
-          border = BorderStroke(1.dp, SlateBorder),
-          colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonAlert),
-          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.DeleteOutline,
-            contentDescription = "Clear All",
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("Clear", style = MaterialTheme.typography.labelMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          OutlinedButton(
+            onClick = onImportCatalogCsv,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, SlateBorder),
+            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.UploadFile,
+              contentDescription = "Import CSV Catalog",
+              tint = CyanInfo,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Import", style = MaterialTheme.typography.labelMedium, color = CyanInfo)
+          }
+
+          OutlinedButton(
+            onClick = { confirmClearOpen = true },
+            enabled = records.isNotEmpty(),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, SlateBorder),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonAlert),
+            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.DeleteOutline,
+              contentDescription = "Clear All",
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Clear", style = MaterialTheme.typography.labelMedium)
+          }
         }
       }
 

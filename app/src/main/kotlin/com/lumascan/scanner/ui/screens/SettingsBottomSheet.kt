@@ -82,10 +82,12 @@ fun SettingsBottomSheet(
   preferences: ScannerPreferences,
   capabilities: CameraCapabilities,
   webhookState: WebhookDeliveryState,
+  mappedItemsCount: Int,
   onDismiss: () -> Unit,
   onBeepChanged: () -> Unit,
   onVibrateChanged: () -> Unit,
   onScanCaptureModeChanged: (ScanCaptureMode) -> Unit,
+  onOnlyMappedItemsChanged: (Boolean) -> Unit,
   onVolumeTriggerChanged: (Boolean) -> Unit,
   onIdleTimeoutSelected: (Int) -> Unit,
   onAlwaysOnModeChanged: (Boolean) -> Unit,
@@ -100,6 +102,7 @@ fun SettingsBottomSheet(
   onToggleMonoPreview: (Boolean) -> Unit,
   onEvModeSelected: (EvMode) -> Unit,
   onBarcodeFormatModeSelected: (BarcodeFormatMode) -> Unit,
+  onAllowUnchecked1DFormatsChanged: (Boolean) -> Unit,
   onDuplicateGateModeSelected: (DuplicateGateMode) -> Unit,
   onCooldownChanged: (Long) -> Unit,
   onScannerFlashSensationChanged: (Boolean) -> Unit,
@@ -170,6 +173,15 @@ fun SettingsBottomSheet(
             )
           }
         }
+
+        HorizontalDivider(color = SlateBorder)
+
+        SwitchSettingRow(
+          title = "Catalog Mode (Mapped Items Only)",
+          subtitle = "Ignore unmapped or half-cropped stray codes · $mappedItemsCount item(s) saved",
+          checked = preferences.onlyMappedItems,
+          onCheckedChange = onOnlyMappedItemsChanged,
+        )
 
         HorizontalDivider(color = SlateBorder)
 
@@ -382,6 +394,13 @@ fun SettingsBottomSheet(
                 )
               }
             }
+
+            SwitchSettingRow(
+              title = "Legacy Unchecked 1D (ITF / Code-39)",
+              subtitle = "Keep OFF for retail barcodes (blocks partial half-number slices); ON enables warehouse cartons",
+              checked = preferences.allowUnchecked1DFormats,
+              onCheckedChange = onAllowUnchecked1DFormatsChanged,
+            )
 
             HorizontalDivider(color = SlateBorder)
 

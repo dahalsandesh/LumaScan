@@ -174,17 +174,35 @@ private fun LumaScanRoot(
       writeTextToUri(context, uri, content)
     }
   }
+  val importCatalogCsvLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      val text = readTextFromUri(context, uri)
+      if (text != null) {
+        viewModel.importCatalogCsv(text)
+      } else {
+        Toast.makeText(context, "Could not read CSV file", Toast.LENGTH_SHORT).show()
+      }
+    }
+  }
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-          PackageManager.PERMISSION_GRANTED
-        hasCameraPermission = granted
-        if (granted) {
-          permanentlyDenied = false
-          viewModel.notifyUserActivity()
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+          hasCameraPermission = granted
+          if (granted) {
+            permanentlyDenied = false
+            viewModel.notifyUserActivity()
+          }
         }
+        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+          viewModel.flushHistoryToDisk()
+        }
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -251,6 +269,7 @@ private fun LumaScanRoot(
   val focusTriggerNonce by viewModel.focusTriggerNonce.collectAsStateWithLifecycle()
   val resetItemNonce by viewModel.resetItemNonce.collectAsStateWithLifecycle()
   val isTorchActive by viewModel.isTorchCurrentlyActive.collectAsStateWithLifecycle()
+  val scanQualityHint by viewModel.scanQualityHint.collectAsStateWithLifecycle()
   val historyRecords by viewModel.historyRecords.collectAsStateWithLifecycle()
   val aggregatedHistory by viewModel.aggregatedHistory.collectAsStateWithLifecycle()
   val webhookState by viewModel.webhookState.collectAsStateWithLifecycle()
@@ -308,6 +327,8 @@ private fun LumaScanRoot(
       manualEvSteps = preferences.manualEvSteps,
       capabilities = capabilities,
       barcodeFormatMode = activeFormatMode,
+      allowUnchecked1DFormats = preferences.allowUnchecked1DFormats,
+      bypassConsensus = isPairingQrMode,
       isHoldLocked = isHoldLocked,
       isAnalysisPaused = isAnalysisPaused,
       isCameraUnbound = isIdlePaused,
@@ -323,6 +344,7 @@ private fun LumaScanRoot(
       onTelemetryUpdated = viewModel::updateTelemetry,
       onTorchActiveChanged = viewModel::updateTorchActive,
       onAdaptiveEvChanged = viewModel::updateAdaptiveEvSteps,
+      onScanQualityHint = viewModel::updateScanQualityHint,
       onTapFocus = { offset -> viewModel.triggerFocusRing(offset.x, offset.y) },
       onTapWhileHold = viewModel::resumeFromHold,
     )
@@ -343,6 +365,7 @@ private fun LumaScanRoot(
       isTorchActive = isTorchActive,
       isHoldLocked = isHoldLocked,
       isPairingQrMode = isPairingQrMode,
+      scanQualityHint = scanQualityHint,
       historyCount = historyRecords.size,
       onPickFromGallery = {
         viewModel.notifyUserActivity()
@@ -361,13 +384,22 @@ private fun LumaScanRoot(
         .fillMaxWidth(),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+      val currentItemCount = remember(latestScan, aggregatedHistory) {
+        val latest = latestScan ?: return@remember 0
+        aggregatedHistory.firstOrNull {
+          it.code == latest.code && it.format == latest.format
+        }?.quantity ?: 1
+      }
+
       FloatingScanResultCard(
         scanRecord = latestScan,
         mappedItem = latestScan?.let { mappedItems[it.code] },
+        currentItemCount = currentItemCount,
         isHoldLocked = isHoldLocked,
         onCopy = { record -> copyToClipboard(context, record.code) },
         onShare = { record -> shareText(context, record.code, record.format) },
         onEditMapping = { record -> mappingTarget = MappingEditTarget(record.code, record.format) },
+        onIncrementCount = viewModel::incrementLatestScan,
         onResumeHold = viewModel::resumeFromHold,
         onDismiss = viewModel::dismissLatestScanPill,
       )
@@ -405,6 +437,9 @@ private fun LumaScanRoot(
       onCopyCode = { code -> copyToClipboard(context, code) },
       onShareCode = { code, format -> shareText(context, code, format) },
       onEditMapping = { code, format -> mappingTarget = MappingEditTarget(code, format) },
+      onImportCatalogCsv = {
+        importCatalogCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+      },
       onDownloadCsv = { grouped -> handleDirectDownload(isCsv = true, grouped = grouped) },
       onDownloadJson = { grouped -> handleDirectDownload(isCsv = false, grouped = grouped) },
       onShareCsv = { grouped ->
@@ -428,10 +463,12 @@ private fun LumaScanRoot(
       preferences = preferences,
       capabilities = capabilities,
       webhookState = webhookState,
+      mappedItemsCount = mappedItems.size,
       onDismiss = { showSettingsSheet = false },
       onBeepChanged = viewModel::toggleBeep,
       onVibrateChanged = viewModel::toggleVibrate,
       onScanCaptureModeChanged = viewModel::setScanCaptureMode,
+      onOnlyMappedItemsChanged = viewModel::setOnlyMappedItems,
       onVolumeTriggerChanged = viewModel::setVolumeButtonTrigger,
       onIdleTimeoutSelected = viewModel::setIdleTimeoutSeconds,
       onAlwaysOnModeChanged = viewModel::setAlwaysOnMode,
@@ -452,6 +489,7 @@ private fun LumaScanRoot(
       onToggleMonoPreview = viewModel::toggleMonochromePreviewInHighContrast,
       onEvModeSelected = viewModel::setEvMode,
       onBarcodeFormatModeSelected = viewModel::setBarcodeFormatMode,
+      onAllowUnchecked1DFormatsChanged = viewModel::setAllowUnchecked1DFormats,
       onDuplicateGateModeSelected = viewModel::setDuplicateGateMode,
       onCooldownChanged = viewModel::setDuplicateCooldownMs,
       onScannerFlashSensationChanged = viewModel::setScannerFlashSensationEnabled,
@@ -479,6 +517,11 @@ private fun LumaScanRoot(
     )
   }
 }
+
+private fun readTextFromUri(context: Context, uri: Uri): String? =
+  runCatching {
+    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+  }.getOrNull()
 
 private fun writeTextToUri(context: Context, uri: Uri, content: String) {
   runCatching {

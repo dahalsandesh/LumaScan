@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -115,6 +116,7 @@ fun TopScannerHud(
   isTorchActive: Boolean,
   isHoldLocked: Boolean,
   isPairingQrMode: Boolean,
+  scanQualityHint: String? = null,
   historyCount: Int,
   onPickFromGallery: () -> Unit,
   onOpenHistory: () -> Unit,
@@ -180,7 +182,7 @@ fun TopScannerHud(
           }
         }
 
-        // Keep standard user HUD quiet; only show active torch cue or Developer telemetry badges
+        // Keep standard user HUD quiet; only show active torch/catalog cue or Developer badges
         Row(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically,
@@ -190,6 +192,13 @@ fun TopScannerHud(
               text = if (preferences.flashMode == FlashMode.AUTO) "AUTO LIGHT" else "LIGHT ON",
               accentColor = AmberPulse,
               containerColor = AmberDim.copy(alpha = 0.85f),
+            )
+          }
+
+          if (preferences.onlyMappedItems && !isPairingQrMode) {
+            StatusMicroBadge(
+              text = "CATALOG",
+              accentColor = CyanInfo,
             )
           }
 
@@ -287,6 +296,21 @@ fun TopScannerHud(
       }
     }
 
+    if (scanQualityHint != null && !isHoldLocked && !isPairingQrMode) {
+      Surface(
+        color = AmberDim.copy(alpha = 0.90f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, AmberPulse.copy(alpha = 0.75f)),
+      ) {
+        Text(
+          text = scanQualityHint,
+          style = MaterialTheme.typography.labelMedium,
+          color = TextPrimary,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+      }
+    }
+
     if (preferences.developerModeEnabled && preferences.showTelemetryOverlay) {
       Surface(
         color = Color(0xD80D1117),
@@ -320,10 +344,12 @@ fun FloatingScanResultCard(
   modifier: Modifier = Modifier,
   scanRecord: ScanRecord?,
   mappedItem: MappedItem?,
+  currentItemCount: Int = 1,
   isHoldLocked: Boolean,
   onCopy: (ScanRecord) -> Unit,
   onShare: (ScanRecord) -> Unit,
   onEditMapping: (ScanRecord) -> Unit,
+  onIncrementCount: () -> Unit,
   onResumeHold: () -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -376,6 +402,21 @@ fun FloatingScanResultCard(
                   style = MonoCodeStyle.copy(fontSize = 11.sp),
                   color = TextSecondary,
                 )
+              }
+
+              if (currentItemCount > 1) {
+                Surface(
+                  color = SlateCard,
+                  shape = RoundedCornerShape(6.dp),
+                  border = BorderStroke(1.dp, EmeraldLaser.copy(alpha = 0.45f)),
+                ) {
+                  Text(
+                    text = "×$currentItemCount",
+                    style = MonoCodeStyle.copy(fontSize = 11.sp),
+                    color = EmeraldLaser,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  )
+                }
               }
             }
 
@@ -478,11 +519,32 @@ fun FloatingScanResultCard(
               )
             }
 
+            OutlinedButton(
+              onClick = onIncrementCount,
+              modifier = Modifier.height(40.dp),
+              shape = RoundedCornerShape(12.dp),
+              border = BorderStroke(1.dp, SlateBorder),
+              contentPadding = PaddingValues(horizontal = 10.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Add Quantity",
+                tint = EmeraldLaser,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(modifier = Modifier.width(3.dp))
+              Text(
+                text = "+1",
+                style = MonoCodeStyle.copy(fontSize = 12.sp),
+                color = EmeraldLaser,
+              )
+            }
+
             if (isHoldLocked) {
               Button(
                 onClick = onResumeHold,
                 modifier = Modifier
-                  .weight(1.3f)
+                  .weight(1.25f)
                   .height(40.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
