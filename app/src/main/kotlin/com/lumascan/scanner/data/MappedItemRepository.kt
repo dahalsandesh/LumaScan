@@ -86,6 +86,19 @@ class MappedItemRepository(
     updateAndPersist { current -> current - code }
   }
 
+  suspend fun importFromCsv(csvText: String): Int {
+    val parsed = MappedItemCsvSerializer.parseCatalog(csvText)
+    if (parsed.isEmpty()) return 0
+    updateAndPersist { current ->
+      val next = current.toMutableMap()
+      for (entry in parsed) {
+        next[entry.code] = entry
+      }
+      next
+    }
+    return parsed.size
+  }
+
   private suspend fun updateAndPersist(transform: (Map<String, MappedItem>) -> Map<String, MappedItem>) {
     writeMutex.withLock {
       val updated = transform(_items.value)

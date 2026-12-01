@@ -37,6 +37,8 @@ class ScannerPreferencesRepository(
       prefs[KEY_AUTO_ZOOM] = next.autoZoomEnabled
       prefs[KEY_DUPLICATE_GATE] = next.duplicateGateMode.name
       prefs[KEY_COOLDOWN_MS] = next.duplicateCooldownMs
+      prefs[KEY_ONLY_MAPPED_ITEMS] = next.onlyMappedItems
+      prefs[KEY_ALLOW_UNCHECKED_1D] = next.allowUnchecked1DFormats
       prefs[KEY_POWER_PROFILE] = next.cameraPowerProfile.name
       prefs[KEY_FLASH_MODE] = next.flashMode.name
       prefs[KEY_CONTRAST_MODE] = next.contrastMode.name
@@ -66,6 +68,8 @@ class ScannerPreferencesRepository(
     autoZoomEnabled = prefs[KEY_AUTO_ZOOM] ?: true,
     duplicateGateMode = parseEnum(prefs[KEY_DUPLICATE_GATE], DuplicateGateMode.SCENE_CLEAR),
     duplicateCooldownMs = prefs[KEY_COOLDOWN_MS] ?: 1800L,
+    onlyMappedItems = prefs[KEY_ONLY_MAPPED_ITEMS] ?: false,
+    allowUnchecked1DFormats = prefs[KEY_ALLOW_UNCHECKED_1D] ?: false,
     cameraPowerProfile = parseEnum(prefs[KEY_POWER_PROFILE], CameraPowerProfile.BATTERY_SAVER),
     flashMode = parseEnum(prefs[KEY_FLASH_MODE], FlashMode.AUTO),
     contrastMode = parseEnum(prefs[KEY_CONTRAST_MODE], ContrastMode.AUTO),
@@ -97,6 +101,8 @@ class ScannerPreferencesRepository(
     private val KEY_AUTO_ZOOM = booleanPreferencesKey("auto_zoom_enabled")
     private val KEY_DUPLICATE_GATE = stringPreferencesKey("duplicate_gate_mode")
     private val KEY_COOLDOWN_MS = longPreferencesKey("duplicate_cooldown_ms")
+    private val KEY_ONLY_MAPPED_ITEMS = booleanPreferencesKey("only_mapped_items")
+    private val KEY_ALLOW_UNCHECKED_1D = booleanPreferencesKey("allow_unchecked_1d_formats")
     private val KEY_POWER_PROFILE = stringPreferencesKey("camera_power_profile")
     private val KEY_FLASH_MODE = stringPreferencesKey("flash_mode")
     private val KEY_CONTRAST_MODE = stringPreferencesKey("contrast_mode")

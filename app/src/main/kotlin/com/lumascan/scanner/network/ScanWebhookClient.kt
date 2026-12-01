@@ -6,7 +6,11 @@ import com.lumascan.scanner.model.WebhookDeliveryState
 import com.lumascan.scanner.model.WebhookPayload
 import com.lumascan.scanner.model.WebhookStatus
 import java.io.IOException
+import java.util.ArrayDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +41,11 @@ class ScanWebhookClient {
   private val _deliveryState = MutableStateFlow(WebhookDeliveryState())
   val deliveryState: StateFlow<WebhookDeliveryState> = _deliveryState.asStateFlow()
 
+  private val retryLock = Any()
+  private val retryQueue = ArrayDeque<Pair<String, String>>(MAX_QUEUED_RETRY)
+  private val retryScheduler = Executors.newSingleThreadScheduledExecutor()
+  private val drainingRetryQueue = AtomicBoolean(false)
+  private var pendingRetryTask: ScheduledFuture<*>? = null
   private var activeWebSocket: WebSocket? = null
   private var activeWsUrl: String? = null
 
@@ -47,6 +56,7 @@ class ScanWebhookClient {
     mappedItem: MappedItem? = null,
   ) {
     if (!enabled) {
+      clearRetryQueue()
       closeWebSocketIfAny()
       _deliveryState.value = WebhookDeliveryState(WebhookStatus.IDLE, "Disabled")
       return
@@ -94,12 +104,18 @@ class ScanWebhookClient {
   }
 
   fun shutdown() {
+    clearRetryQueue()
+    retryScheduler.shutdownNow()
     closeWebSocketIfAny()
     client.dispatcher.executorService.shutdown()
     client.connectionPool.evictAll()
   }
 
-  private fun sendViaHttpPost(url: String, payloadJson: String) {
+  private fun sendViaHttpPost(
+    url: String,
+    payloadJson: String,
+    requeueOnFailure: Boolean = true,
+  ) {
     val body = payloadJson.toRequestBody(JSON_MEDIA_TYPE)
     val request = runCatching {
       Request.Builder().url(url).post(body).build()
@@ -112,10 +128,19 @@ class ScanWebhookClient {
     client.newCall(request).enqueue(
       object : Callback {
         override fun onFailure(call: Call, e: IOException) {
-          _deliveryState.value = WebhookDeliveryState(
-            WebhookStatus.ERROR,
-            e.message ?: "HTTP connection failed",
-          )
+          if (requeueOnFailure) {
+            val queued = enqueueForRetry(url, payloadJson)
+            scheduleRetryDrain()
+            _deliveryState.value = WebhookDeliveryState(
+              WebhookStatus.ERROR,
+              "Retry queued ($queued) · ${e.message ?: "offline"}",
+            )
+          } else {
+            _deliveryState.value = WebhookDeliveryState(
+              WebhookStatus.ERROR,
+              e.message ?: "HTTP connection failed",
+            )
+          }
         }
 
         override fun onResponse(call: Call, response: Response) {
@@ -125,6 +150,7 @@ class ScanWebhookClient {
                 WebhookStatus.SENT,
                 "HTTP ${res.code} OK",
               )
+              drainRetryQueueAsync()
             } else {
               _deliveryState.value = WebhookDeliveryState(
                 WebhookStatus.ERROR,
@@ -135,6 +161,68 @@ class ScanWebhookClient {
         }
       },
     )
+  }
+
+  private fun enqueueForRetry(url: String, payloadJson: String): Int = synchronized(retryLock) {
+    if (retryQueue.size >= MAX_QUEUED_RETRY) {
+      retryQueue.removeFirst()
+    }
+    retryQueue.addLast(url to payloadJson)
+    retryQueue.size
+  }
+
+  private fun clearRetryQueue() {
+    synchronized(retryLock) {
+      retryQueue.clear()
+      pendingRetryTask?.cancel(false)
+      pendingRetryTask = null
+    }
+  }
+
+  private fun scheduleRetryDrain() {
+    synchronized(retryLock) {
+      val existing = pendingRetryTask
+      if (existing != null && !existing.isDone) return
+      if (retryScheduler.isShutdown) return
+      pendingRetryTask = retryScheduler.schedule(
+        { drainRetryQueueAsync() },
+        RETRY_DELAY_MS,
+        TimeUnit.MILLISECONDS,
+      )
+    }
+  }
+
+  private fun drainRetryQueueAsync() {
+    if (!drainingRetryQueue.compareAndSet(false, true)) return
+    try {
+      while (true) {
+        val next = synchronized(retryLock) { retryQueue.pollFirst() } ?: break
+        val (url, payload) = next
+        val req = runCatching {
+          Request.Builder().url(url).post(payload.toRequestBody(JSON_MEDIA_TYPE)).build()
+        }.getOrNull() ?: continue
+
+        try {
+          client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+              enqueueForRetry(url, payload)
+              return
+            }
+          }
+        } catch (_: IOException) {
+          synchronized(retryLock) {
+            if (retryQueue.size < MAX_QUEUED_RETRY) {
+              retryQueue.addFirst(url to payload)
+            }
+          }
+          scheduleRetryDrain()
+          return
+        }
+      }
+      _deliveryState.value = WebhookDeliveryState(WebhookStatus.SENT, "HTTP 200 OK (synced)")
+    } finally {
+      drainingRetryQueue.set(false)
+    }
   }
 
   private fun sendViaWebSocket(url: String, payloadJson: String) {
@@ -201,5 +289,7 @@ class ScanWebhookClient {
 
   companion object {
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private const val MAX_QUEUED_RETRY = 50
+    private const val RETRY_DELAY_MS = 2500L
   }
 }

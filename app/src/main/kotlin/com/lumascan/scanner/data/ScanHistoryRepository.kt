@@ -14,10 +14,15 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,6 +39,10 @@ class ScanHistoryRepository(
 ) {
   private val historyFile = File(context.filesDir, "scan_history.json")
   private val writeMutex = Mutex()
+  private val persistenceScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+  private var pendingFlushJob: Job? = null
+  @Volatile
+  private var isDirty: Boolean = false
   private val fileStampFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
   private val _records = MutableStateFlow<List<ScanRecord>>(emptyList())
@@ -65,7 +74,7 @@ class ScanHistoryRepository(
       timestampMs = timestampMs,
       decodeLatencyMs = decodeLatencyMs,
     )
-    updateAndPersist { current ->
+    updateAndPersist(immediate = false) { current ->
       listOf(record) + current
     }
     return record
@@ -193,18 +202,58 @@ class ScanHistoryRepository(
     FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
   }
 
-  private suspend fun updateAndPersist(transform: (List<ScanRecord>) -> List<ScanRecord>) {
+  fun flushAsync() {
+    if (isDirty) {
+      persistenceScope.launch { flush() }
+    }
+  }
+
+  suspend fun flush() {
+    writeMutex.withLock {
+      pendingFlushJob?.cancel()
+      pendingFlushJob = null
+      if (isDirty) {
+        persistSnapshotLocked(_records.value)
+        isDirty = false
+      }
+    }
+  }
+
+  private suspend fun updateAndPersist(
+    immediate: Boolean = true,
+    transform: (List<ScanRecord>) -> List<ScanRecord>,
+  ) {
     writeMutex.withLock {
       val updated = transform(_records.value)
       _records.value = updated
-      withContext(ioDispatcher) {
-        val tempFile = File(context.filesDir, "scan_history.json.tmp")
-        tempFile.writeText(ScanHistorySerializer.encodeRecords(updated))
-        if (!tempFile.renameTo(historyFile)) {
-          tempFile.copyTo(historyFile, overwrite = true)
-          tempFile.delete()
+      if (immediate) {
+        pendingFlushJob?.cancel()
+        pendingFlushJob = null
+        persistSnapshotLocked(updated)
+        isDirty = false
+      } else {
+        isDirty = true
+        pendingFlushJob?.cancel()
+        pendingFlushJob = persistenceScope.launch {
+          delay(PERSIST_DEBOUNCE_MS)
+          flush()
         }
       }
     }
+  }
+
+  private suspend fun persistSnapshotLocked(records: List<ScanRecord>) {
+    withContext(ioDispatcher) {
+      val tempFile = File(context.filesDir, "scan_history.json.tmp")
+      tempFile.writeText(ScanHistorySerializer.encodeRecords(records))
+      if (!tempFile.renameTo(historyFile)) {
+        tempFile.copyTo(historyFile, overwrite = true)
+        tempFile.delete()
+      }
+    }
+  }
+
+  companion object {
+    private const val PERSIST_DEBOUNCE_MS = 650L
   }
 }
